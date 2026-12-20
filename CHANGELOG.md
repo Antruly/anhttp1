@@ -23,6 +23,18 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Sixth-round optimization: header/request-line scanning uses the unchecked
+  `str.load_u64_le_unchecked`/`load_u16_le_unchecked`/`byte_at_unchecked` and
+  `vec.set_u32_unchecked` primitives, inline 16-byte SIMD framing-name
+  comparisons, a two-sided 3-op value-stop mask, folded request-line version
+  checks, inlined `parse_headers_block` with a single preallocated-vector
+  `set_len`/reserve path, and a canonical SWAR `cl_fast` Content-Length parser
+  with pair-multiply extraction and full slow-path fallback. Callgrind
+  instructions per head parse drop 24–31% (browser 1,542→1,174; big_100
+  8,344→6,281; post_cl 758→524; chunked_req 672→503; response 1,102→804).
+  Step 1 remains 7/7; Step 2 passes `minimal_get`, `chunked_req` and
+  `chunked_decode_4k` (remaining four head messages documented in
+  `docs/BENCHMARKS.md`).
 - Fifth-round optimization: header spans are stored as one field-line-start
   `u32` per header with pre-reserved `vec.set_u32` writes, raw value spans
   trimmed by `header_value`, packed framing flags, an outlined slow fallback,

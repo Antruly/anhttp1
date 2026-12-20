@@ -256,13 +256,13 @@ Values are median / min ns/request over 5 × 15 alternating rounds (75 samples p
 
 | Message | Bytes | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | Step 1 | Step 2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 63.3 / 29.2 | 74.9 / 32.6 | 104.2 / 45.6 | 27.3 / 11.9 | 112.2 / 49.2 | 1356.3 | 2.75x | 3.82x | pass | pass |
-| browser_req | 1245 | 1244.6 / 557.3 | 769.4 / 343.4 | 699.8 / 315.7 | 440.3 / 196.0 | 1646.1 / 758.8 | 2827.9 | 1.75x | 1.59x | pass | fail |
-| big_100_headers | 7572 | 6660.4 / 2914.2 | 4259.2 / 1906.4 | 3930.9 / 1756.9 | 2634.4 / 1186.4 | 10828.0 / 4880.8 | 2874.3 | 1.62x | 1.49x | pass | fail |
-| post_cl | 1205 | 252.6 / 111.9 | 230.2 / 99.6 | 228.3 / 103.6 | 139.5 / 68.7 | 713.7 / 318.6 | 8640.8 | 1.65x | 1.64x | pass | fail |
-| chunked_req | 4404 | 249.7 / 110.0 | 242.4 / 107.7 | 244.0 / 112.9 | 131.8 / 61.1 | 689.2 / 312.0 | 33414.3 | 1.84x | 1.85x | pass | fail |
-| response_reason | 440 | 506.9 / 227.2 | 466.0 / 210.1 | 423.4 / 190.3 | 261.4 / 117.3 | 1185.0 / 551.3 | 1683.4 | 1.78x | 1.62x | pass | fail |
-| chunked_decode_4k | 4229 | 590.6 / 264.6 | 600.0 / 267.2 | 1411.0 / 638.9 | 282.4 / 102.5 | 309.7 / 126.3 | 14975.3 | 2.12x | 5.00x | pass | pass |
+| minimal_get | 37 | 30.0 / 23.2 | 36.6 / 26.3 | 52.0 / 37.8 | 12.5 / 9.6 | 51.7 / 38.9 | 2949.5 | 2.92x | 4.15x | pass | pass |
+| browser_req | 1245 | 608.9 / 436.4 | 386.5 / 279.7 | 356.2 / 255.4 | 207.0 / 149.9 | 759.0 / 562.9 | 6015.0 | 1.87x | 1.72x | pass | fail |
+| big_100_headers | 7572 | 3261.0 / 2319.8 | 2138.3 / 1554.2 | 1982.4 / 1432.1 | 1125.1 / 806.2 | 4882.7 / 3722.8 | 6729.9 | 1.90x | 1.76x | pass | fail |
+| post_cl | 1205 | 123.0 / 89.4 | 112.3 / 82.2 | 117.2 / 85.8 | 68.7 / 50.5 | 309.1 / 230.3 | 17531.3 | 1.63x | 1.70x | pass | fail |
+| chunked_req | 4404 | 121.4 / 87.6 | 121.2 / 87.9 | 127.6 / 93.2 | 59.1 / 43.5 | 301.7 / 223.7 | 74466.9 | 2.05x | 2.16x | pass | pass |
+| response_reason | 440 | 254.2 / 177.3 | 235.7 / 168.4 | 215.8 / 156.6 | 121.7 / 88.2 | 529.0 / 396.3 | 3616.7 | 1.94x | 1.77x | pass | fail |
+| chunked_decode_4k | 4229 | 297.2 / 215.4 | 300.5 / 215.0 | 719.5 / 523.0 | 132.7 / 99.0 | 154.4 / 117.6 | 31866.3 | 2.26x | 5.42x | pass | pass |
 <!-- BENCH_TABLE_END -->
 
 ## Documentation
@@ -282,8 +282,8 @@ Values are median / min ns/request over 5 × 15 alternating rounds (75 samples p
 Pre-1.0 and under active development. Parsing, framing, chunked decoding and
 the differential suites pass on Linux x86_64 with the pinned AnLang toolchain
 snapshot. Step 1 passes on all seven benchmark messages; Step 2 currently
-passes on `minimal_get` and `chunked_decode_4k`, with the remaining five
-head-parsing gaps and missing compiler primitives documented in
+passes on `minimal_get`, `chunked_req` and `chunked_decode_4k`, with the
+remaining four head-parsing gaps and missing compiler primitives documented in
 `docs/BENCHMARKS.md`.
 
 ## License

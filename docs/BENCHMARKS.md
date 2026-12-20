@@ -85,166 +85,146 @@ remains unchanged and is covered by the split/logic tests.
 
 ## Final results (5 × 15 alternating rounds, median / min ns per request)
 
+Sixth-round results (`REPEATS=5 ROUNDS=15`, 75 samples per tool/message,
+`taskset -c 0`). The host was heavily loaded by other background jobs during
+the run (load average ~5 on an 18-core machine, another process using a full
+core); medians are roughly 2× the minima, so both median and min are listed.
+Ratios are computed from the medians (minimum-based ratios agree within ~0.1×).
+
 | Message | Bytes | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | Step 1 | Step 2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 63.3 / 29.2 | 74.9 / 32.6 | 104.2 / 45.6 | 27.3 / 11.9 | 112.2 / 49.2 | 1356.3 | 2.75x | 3.82x | pass | pass |
-| browser_req | 1245 | 1244.6 / 557.3 | 769.4 / 343.4 | 699.8 / 315.7 | 440.3 / 196.0 | 1646.1 / 758.8 | 2827.9 | 1.75x | 1.59x | pass | fail |
-| big_100_headers | 7572 | 6660.4 / 2914.2 | 4259.2 / 1906.4 | 3930.9 / 1756.9 | 2634.4 / 1186.4 | 10828.0 / 4880.8 | 2874.3 | 1.62x | 1.49x | pass | fail |
-| post_cl | 1205 | 252.6 / 111.9 | 230.2 / 99.6 | 228.3 / 103.6 | 139.5 / 68.7 | 713.7 / 318.6 | 8640.8 | 1.65x | 1.64x | pass | fail |
-| chunked_req | 4404 | 249.7 / 110.0 | 242.4 / 107.7 | 244.0 / 112.9 | 131.8 / 61.1 | 689.2 / 312.0 | 33414.3 | 1.84x | 1.85x | pass | fail |
-| response_reason | 440 | 506.9 / 227.2 | 466.0 / 210.1 | 423.4 / 190.3 | 261.4 / 117.3 | 1185.0 / 551.3 | 1683.4 | 1.78x | 1.62x | pass | fail |
-| chunked_decode_4k | 4229 | 590.6 / 264.6 | 600.0 / 267.2 | 1411.0 / 638.9 | 282.4 / 102.5 | 309.7 / 126.3 | 14975.3 | 2.12x | 5.00x | pass | pass |
+| minimal_get | 37 | 30.0 / 23.2 | 36.6 / 26.3 | 52.0 / 37.8 | 12.5 / 9.6 | 51.7 / 38.9 | 2949.5 | 2.92x | 4.15x | pass | pass |
+| browser_req | 1245 | 608.9 / 436.4 | 386.5 / 279.7 | 356.2 / 255.4 | 207.0 / 149.9 | 759.0 / 562.9 | 6015.0 | 1.87x | 1.72x | pass | fail |
+| big_100_headers | 7572 | 3261.0 / 2319.8 | 2138.3 / 1554.2 | 1982.4 / 1432.1 | 1125.1 / 806.2 | 4882.7 / 3722.8 | 6729.9 | 1.90x | 1.76x | pass | fail |
+| post_cl | 1205 | 123.0 / 89.4 | 112.3 / 82.2 | 117.2 / 85.8 | 68.7 / 50.5 | 309.1 / 230.3 | 17531.3 | 1.63x | 1.70x | pass | fail |
+| chunked_req | 4404 | 121.4 / 87.6 | 121.2 / 87.9 | 127.6 / 93.2 | 59.1 / 43.5 | 301.7 / 223.7 | 74466.9 | 2.05x | 2.16x | pass | pass |
+| response_reason | 440 | 254.2 / 177.3 | 235.7 / 168.4 | 215.8 / 156.6 | 121.7 / 88.2 | 529.0 / 396.3 | 3616.7 | 1.94x | 1.77x | pass | fail |
+| chunked_decode_4k | 4229 | 297.2 / 215.4 | 300.5 / 215.0 | 719.5 / 523.0 | 132.7 / 99.0 | 154.4 / 117.6 | 31866.3 | 2.26x | 5.42x | pass | pass |
+
+Fifth-round medians for reference (`pico_native / anhttp1`, `verilith / anhttp1`):
+`minimal_get` 2.75x/3.82x, `browser_req` 1.75x/1.59x, `big_100_headers`
+1.62x/1.49x, `post_cl` 1.65x/1.64x, `chunked_req` 1.84x/1.85x,
+`response_reason` 1.78x/1.62x, `chunked_decode_4k` 2.12x/5.00x.
 
 Summary:
 
 - **Step 1** (≤ pico `-O3 -march=native` and ≤ verilith): **7/7 pass**.
-- **Step 2** (≤ 1/2 of both): **2/7 pass**: `minimal_get` (2.75x / 3.82x)
-  and `chunked_decode_4k` (2.12x / 5.00x). The other five head-parsing
-  messages still need roughly:
-  - `browser_req`: 1.14x (vs pico native) / 1.26x (vs verilith);
-  - `big_100_headers`: 1.23x / 1.34x;
-  - `post_cl`: 1.21x / 1.22x;
-  - `chunked_req`: 1.09x / 1.08x;
-  - `response_reason`: 1.12x / 1.24x.
-  All ratios are based on the 75-sample medians above; the minimum-based ratio
-  is close to the same (e.g. `chunked_req` median ratio 1.84x/1.85x, minimum
-  ratio 1.76x/1.85x).
+- **Step 2** (≤ 1/2 of both): **3/7 pass**: `minimal_get` (2.92x / 4.15x),
+  `chunked_req` (2.05x / 2.16x) and `chunked_decode_4k` (2.26x / 5.42x).
+  The remaining four head-parsing messages are below 2.0x:
+  - `browser_req`: 1.87x (pico native) / 1.72x (verilith), needs ~7% / ~16%;
+  - `big_100_headers`: 1.90x / 1.76x, needs ~5% / ~14%;
+  - `post_cl`: 1.63x / 1.70x, needs ~23% / ~18%;
+  - `response_reason`: 1.94x / 1.77x, needs ~3% / ~13%.
 
-## Fifth-round changes measured here
+## Sixth-round changes measured here
 
-1. **Header parsing and span table** (`src/parse.anl`, `src/model.anl`,
-   `src/scan.anl`):
-   - The span table now stores one `u32` line-start offset per header instead
-     of four `u32` fields (`[name_off, name_len, value_off, value_len]`).
-     `parse_headers_block` pre-reserves capacity and writes each line offset
-     with `vec.set_u32`, then fixes the final length once. `header_name`,
-     `header_value` and `header_name_len` derive the fields by scanning the
-     validated line; `header_value` trims surrounding OWS.
-   - Fast header lines no longer skip leading SP or validate trailing SP in the
-     loop; raw value spans include OWS and only the rare special framing folders
-     compute value offsets (and trim where needed). First-block stop search
-     uses the unbiased stop mask (no per-header shift), falls back to an
-     outlined `slow_header_line`, and the fast line CRLF check reuses a single
-     32-bit `str.load_u32_le`.
-   - Header-block framing state and the returned `header_block` are packed
-     into bit flags (`fl`: CL present, TE present, TE chunked, Host count);
-     `request_framing`/`response_framing` take the packed flags. Fold errors
-     return immediately instead of carrying a `ferr` through the loop.
-   - Request-line fast path: exact `GET / HTTP/1.1\r\n` prefix (two 64-bit
-     loads, guarded to short messages); generic GET/POST path uses the 64-bit
-     method word, a 32-byte target-class mask for short targets (with
-     `scan_target` fallback for long targets, marked `(inline)`), inline
-     version+CRLF checks. The common `HTTP/1.1` version check now reads one
-     `u64` directly.
-   - Response-line fast path for the exact `HTTP/1.1 200 OK\r\n` status line.
-   - Incremental `parse_headers_tail` is packed-flag/inline and the main loop
-     short-circuits an empty-line terminator before calling it; a small
-     message with headers in its last <32 bytes calls the tail parser directly.
-   - `parse_cl_value` has a fast path for canonical short values via
-     `str.parse_digits8`; non-framing headers skip value-offset computation.
-2. **Chunked decoder** (`src/chunked.anl`):
-   - Added stateless `chunked_decode_at(buf, in_off, len, out_off)` for
-     non-overlapping input/output regions (fresh decode, trailers consumed,
-     `out` = decoded byte count, `rest` = unconsumed input bytes). Its strict
-     fast path accepts decimal-digit chunk sizes of 1–3 digits followed by CRLF
-     (hex-letter sizes, extensions, OWS and longer lines fall back to the full
-     22-state machine), caches repeated identical size lines, validates digits
-     with the 64-bit SWAR check, and pipelines the next size-line word from the
-     payload CRLF 64-bit load.
-     Per-chunk `bytes.as_string` views are gone in the fast path; size/CRLF
-     checks use `bytes.load_u64_le`. The untouched input half in the benchmark
-     removes the restore copy described above.
-   - Existing `chunked_decode` incremental API and state machine are unchanged
-     semantically; the offset API's general fallback uses the same strict
-     states. `tests/logic_test.anl` now checks `chunked_decode_at` on standard,
-     extended, invalid, partial and offset/trailing inputs.
-3. **Header-block cleanup**: `src/api.anl` doc comment and `model.anl` comment
-   updated for the line-offset span layout; `parse_cl_value` trims OWS
-   internally so fast/tail paths can pass raw spans.
+1. **Unchecked hot-path primitives** (`src/parse.anl`, `src/scan.anl`):
+   - Header fast-path CRLF checks use `str.load_u16_le_unchecked` after an explicit
+     bound/sentinel check (removing the wide `load_u32_le` bounds guard); colon
+     checks use `str.byte_at_unchecked`; request-line method/target/version/CRLF
+     checks use unchecked 64-bit/16-bit loads and single folded conditions;
+     leading empty-line skipping checks the first byte once; span stores use
+     `vec.set_u32_unchecked` (with an up-front invalid-handle guard and a merged
+     `set_len` / fallback `reserve`); `parse_headers_block` is force-inlined into
+     request/response parsing and tail parsing reserves/sets its length once.
+   - Framing header name/value checks use unchecked loads: `Host` via
+     `load_u32_le_unchecked`, `Content-Length`/`Transfer-Encoding` via
+     `simd.load_str16_unchecked` case-folded compares, and chunked value
+     checks via `load_u64_le_unchecked`.
+   - The header-block fast path tolerates 32-byte field names and drops the
+     per-line `crel < 30` range test in favour of a byte check at `p + crel`
+     (with the scan limit tightened to `n - 33` so CRLF loads are always in
+     bounds). `scan_header_cont` scans continuation blocks one at a time with
+     an early-stop pair check and falls back to a shifted last-32-byte window.
+   - `parse_cl_value` now first runs an inline canonical SWAR fast path
+     (`cl_fast`): optional single SP, 1..8 digits, 64-bit high-bit digit
+     validation, pair-multiply (`d*10 + d>>8`) extraction specialised for
+     4- and 5-digit values, and fallback to the full OWS/19-digit slow path.
+     `parse_headers_tail` still handles the small-message path.
+2. **Value stop mask**: `scan.mask32_value_stop` now uses the two-sided
+   unsigned range `x < 32 || x > 126` (bytes ≥ 128 fall back to the slow
+   parser, preserving obs-text semantics), which LLVM lowers to three AVX2
+   instructions including the load-add of continuation blocks. `scan_target`
+   uses unchecked 32-byte loads inside its bounds-checked loop.
+3. **Inlining and setup**: `parse_headers_block` is `(inline)` so request and
+   response parsers avoid struct-return copies and the separate call frame;
+   `vec.set_len_u32` is tried before `vec.reserve_u32` so the common
+   preallocated-vector path makes one call instead of two; fast-path header
+   tables are passed as vector parameters.
 
 ## Instruction-level analysis (callgrind)
 
 Counts are per parse (120 parses = 10 warmup + 110 timed for head messages;
-100 timed iterations for chunked decode). The numbers below are from the final
-source with callgrind `--callgrind-out-file` on the same bundle.
+100 timed iterations for chunked decode). Sixth-round counts include the
+inlined `parse_headers_block` in the `parse_request`/`parse_response` self cost.
 
-| Message | Fourth round Ir/parse | Fifth round Ir/parse | Fifth-round detail |
-| --- | ---: | ---: | --- |
-| minimal_get | 369 | 188 | `parse_request` (tail inlined) |
-| browser_req | 2,266 | 1,542 | `parse_headers_block` 1,351 + `parse_request` 191; ~84 instr/header |
-| big_100_headers | 12,546 | 8,344 | `parse_headers_block` 8,183 + `parse_request` 161; ~82 instr/header |
-| post_cl | 936 | 758 | `parse_headers_block` 514 + `parse_request` 161 + `parse_cl_value` 83 |
-| chunked_req | 857 | 672 | `parse_headers_block` 503 + `parse_request` 169 |
-| response_reason | 1,654 | 1,102 | `parse_headers_block` 931 + `parse_cl_value` 88 + `parse_response` 83 |
-| chunked_decode_4k | 2,270 (incl. 430 libc memmove restore) | 1,493 | `main` (inlined decoder) 1,493; no restore copy; 16 chunks |
+| Message | Fifth round Ir/parse | Sixth round Ir/parse | Delta |
+| --- | ---: | ---: | ---: |
+| minimal_get | 188 | 179 | -4.8% |
+| browser_req | 1,542 | 1,174 | -23.9% |
+| big_100_headers | 8,344 | 6,281 | -24.7% |
+| post_cl | 758 | 524 | -30.9% |
+| chunked_req | 672 | 503 | -25.1% |
+| response_reason | 1,102 | 804 | -27.0% |
+| chunked_decode_4k | 1,493 | 1,493 | 0% |
 
-Comparison notes:
+On `big_100_headers`, fixed per-parse work is ~130 instructions and the loop is
+now ~61 instructions per short header and ~61 instructions per 76-byte line
+plus the continuation blocks (about 62 including the shared fixed cost).
 
-- Head parsing dropped 19–49% per message: `minimal_get` 369→188 (request-line
-  exact path + inlined tail), `browser_req` 2,266→1,542, `big_100_headers`
-  12,546→8,344 (~124→~82 instructions/header), `post_cl` 936→758,
-  `chunked_req` 857→672, `response_reason` 1,654→1,102.
-- `chunked_decode_4k` is 27% fewer main instructions per iteration (1,840→1,493)
-  on top of removing the 430-instruction restore `memmove` (the benchmark now
-  uses out-of-place `chunked_decode_at`; pico/verilith still perform their
-  per-iteration input copies). At equal iteration work pico native remains
-  ~2.1× slower in time on the final run.
+### Why Step 2 is not reached on the remaining four head messages
 
-### Why Step 2 is not reached on the remaining five head messages
+The sixth round cut 24–31% of instructions per head parse, but wall-clock time
+dropped less (~5–16% in alternating A/B comparisons against the fifth-round
+binary) because header-line parsing is latency/vector-port bound, not scalar
+throughput bound:
 
-At ~82–84 instructions per header (`big_100_headers`), the remaining cost is
-spread across irreducible validation and fixed per-header overhead:
-
-- **Per-header floor.** Each line requires the two-shuffle nibble-table tchar
-  classification (~10 instructions incl. table broadcast), colon bit test (~4),
-  first-block control/DEL mask (~9), continuation control/DEL masks for long
-  values (~2–3 vector masks per 64 bytes), CRLF check (~8 incl. bounds), one
-  span offset write (~6 incl. handle/len check), fold-length bit test (~2), and
-  loop control (~5). `big_100_headers` still spends ~82 instructions/header;
-  Step 2 against verilith would need roughly ~65–70 instructions/header or a
-  large fixed-cost cut.
-- **Small-message fixed costs.** `post_cl` (6 headers), `chunked_req` (6
-  headers), and `response_reason` (12 headers) spend a large share in
-  `parse_request`/`parse_response` fixed work and framing/CL/TE folds. The
-  remaining `parse_request` cost (~161–169 instructions) includes the generic
-  request-line path, header-block return/unpack, and result construction. The
-  `Content-Length` fold still costs ~83 instructions in `parse_cl_value`
-  (including prologue and digit-parser dispatch), and the TE/Host name checks
-  each pay scalar `load_u64_le` bounds checks.
-- **Header-block register pressure.** The 32-byte loop is sensitive to code
-  changes: moving cold fold logic or adding a runtime vector name matcher
-  caused LLVM to rematerialize table/constant broadcasts or spill registers and
-  regressed hot instruction counts despite shrinking cold code. The stable
-  version keeps the inline fold and cold helper calls unchanged.
+- Each header line has a serial dependency chain: 32-byte load → two-shuffle
+  nibble tchar classification (`vpshufb`/`vpsrlw`/`vpand`/`vpcmpeqb`/`vpmovmskb`)
+  and the 3-op value-stop range mask → `vpmovmskb` → `tzcnt` → next line start.
+  Removed bounds checks and scalar bookkeeping were largely hidden under this
+  chain, so the wall-clock gain is smaller than the instruction-count gain.
+- The two nibble-table vectors are rematerialized (`vbroadcasti128` from
+  rodata) on every header line because the loop contains cold calls (framing
+  folds, slow fallback); passing them in registers or loading them through an
+  opaque slice only moved the loads to stack slots. They cost two vector loads
+  per header line in all four messages.
+- `Content-Length` folding is now inline, but its SWAR validation + extraction
+  chain still adds roughly 3 ns to `post_cl` against `chunked_req` (which uses
+  the shorter chunked-value check).
+- Header values in `browser_req`/`response_reason`/`big_100_headers` still
+  require full character validation (`< 0x20` or `> 0x7e` in the fast path); the
+  two-sided range check needs three vector ops plus movemask on every 32-byte
+  window.
+- The remaining work is compiler-primitive bound: a signed byte compare or
+  PCMPISTRI-style class mask would replace the 3-op range mask and the 7-op
+  nibble classifier, and an invariant-vector hint/callee-saved register for the
+  lookup tables would remove two broadcasts per header line. A batch `vec`
+  data-pointer primitive and an unchecked `str.parse_digits8` would also shorten
+  span stores and `Content-Length` parsing.
 
 ## Missing / useful compiler primitives (not modified here)
 
-1. **Unchecked scalar loads (`str.load_u64_le_unchecked`, `str.load_u32_le_unchecked`,
-   `str.load_u16_le`, or an unchecked `str.byte_at`) and a raw `bytes` pointer /
-   unchecked `bytes.copy_within`**: the CRLF check, framing-header name checks,
-   `parse_cl_value` bounds guards, and per-chunk size/CRLF checks still pay
-   bounds branches; a 16-bit CRLF load alone would remove several instructions
-   per header. A raw pointer or unchecked copy would let the chunked loop drop
-   ~15 checks per 256-byte payload copy.
-2. **Cheaper span-table write**: `vec.set_u32` still checks handle, length and
-   data pointer per header; an unchecked `write_u32_1_unchecked` / pre-resolved
-   vector data pointer (or `write_u32_4` for a 4-field layout) would remove the
-   ~4–6 instruction span write and possibly free registers for table constants.
-3. **PCMPISTRI / multi-class SIMD helpers**: the nibble-table classifier needs
-   two `vpshufb`, a `vpsrlw`+`vpand`, and a compare/movemask; a single
-   range/string SIMD intrinsic (or direct extraction of multiple class masks
-   from one table result) would cut several vector ops per header and per
-   continuation block. A byte-shift across a 32-byte register would also let
-   CRLF validation stay in SIMD.
-4. **Vector value masking without rematerialization**: LLVM currently reloads
-   the two 16-byte table constants (broadcast) and occasionally the
-   control/DEL splat constants inside hot loops when cold calls are present;
-   a compiler hint/attribute to pin loop-invariant vectors (or a packed table
-   load) would save 2–4 instructions per header.
-5. **Faster bulk copy from strings to `bytes`**: `bytes.copy_from_str` lowers to
-   a `memmove` call for dynamic lengths; a constant-size/inlined copy or
-   unchecked `bytes.copy_within` would help out-of-place chunk decoding if the
-   benchmark ever switches to a separate output buffer.
+1. **Signed byte compare / multi-class SIMD**: `simd.slt_u8` (or direct
+   `vpcmpeqb`/`vpshufb` multi-class result) would cut the 3-op value range mask
+   to 1–2 ops and shorten the load→mask→movemask→tzcnt header latency chain.
+2. **Loop-invariant vector register hint / callee-saved vector**: the two
+   16-byte nibble lookup tables are currently reloaded per header line from
+   constant or stack memory because the loop contains cold calls; keeping them
+   in ymm registers across the hot loop would save two loads per header.
+3. **Raw `vec` data pointer or unchecked store-with-ptr**: `vec.set_u32_unchecked`
+   loads the vector header every header line; a pre-resolved data pointer (or
+   `vec.write_u32_ptr`) would remove that load and handle check.
+4. **Unchecked digit-parsing primitive**: an unchecked `str.parse_digits8` or a
+   byte-pair multiply-accumulate would shorten the `Content-Length` chain; the
+   current inline SWAR path is already used for canonical 4/5-digit values.
+5. **64-byte SIMD load/movemask pair** (or an unchecked `str.find_special`
+   variant over 32-byte lanes) would reduce continuation-window scans for
+   long header lines such as `big_100_headers`.
+6. **Batch span write** (`vec.append_u32_4_unchecked` with one data-pointer load)
+   would amortise span-table pointer loads if header lines are known to be
+   contiguous; it must still flush partial spans on error paths.
 
 ## Reproduce
 
