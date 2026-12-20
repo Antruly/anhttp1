@@ -6,7 +6,9 @@
 - rustc / cargo: 1.100.0 (0ef1bc386 2026-11-09), cargo 1.100.0
 - clang: Ubuntu clang 18.1.3 (1ubuntu1)
 - AnLang toolchain snapshot: `/home/zwy/projects/anhttp1-refs/toolchain/anlangc`
-  with stdlib `/home/zwy/projects/anhttp1-refs/toolchain/std`
+  with stdlib `/home/zwy/projects/anhttp1-refs/toolchain/std` (this snapshot
+  includes unchecked SIMD loads, byte-wise vector shifts, `shuffle_u8` nibble
+  helpers, and the compact mutable `bytes.*` buffer primitives)
 - `CPU ?= native` (anlangc `--cpu native`; `build-baseline` uses `--cpu baseline`)
 
 Binary compilation parameters (`make build-bench`):
@@ -41,12 +43,17 @@ identical across all four benchmark programs.
 | `response_reason` | response | 440 | `HTTP/1.1 200 OK` + 12 headers |
 | `chunked_decode_4k` | chunked decode | 4229 | 16 × 256 B chunks + `0\r\nX-Trailer: one\r\n\r\n` |
 
-The benchmark body copy behavior is kept identical to the verilith benchmark:
-for chunked decoding, pico does `memcpy(work, buf, len)` and verilith does
-`work.copy_from_slice(buf)` per iteration; anhttp1 does
-`vec.clear_u32` + `vec.append_str_u32` (because its API exposes a `std.vec` of
-`u32` byte elements) followed by `chunked_decode`. This copy cost is included in
-all three parsers' times, as in the original verilith benchmark.
+The benchmark body copy behavior is kept equivalent to the other tools: for
+chunked decoding, pico does `memcpy(work, buf, len)` and verilith does
+`work.copy_from_slice(buf)` per iteration. anhttp1's chunked API now takes a
+compact `bytes` buffer instead of `std.vec` of `u32`. The benchmark allocates a
+`bytes` buffer with a pristine copy in the second half and a work copy in the
+first half (both prepared once before timing), restores the work half each
+iteration with one `bytes.copy_within` of 4229 bytes (a memmove/memcpy-class
+copy of the same length), resets the decoder state with the same three
+`vec.set_u32` writes, and calls `chunked_decode(buf, len)`. Thus the timed loop
+still performs one full 4229-byte byte copy per iteration; only the storage
+representation changed from the old `vec` of 32-bit elements to bytes.
 
 ## Measurement protocol
 
@@ -72,132 +79,167 @@ all three parsers' times, as in the original verilith benchmark.
 
 | Message | Bytes | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | Step 1 | Step 2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 18.1 / 16.7 | 20.4 / 20.1 | 28.9 / 27.9 | 15.6 / 15.2 | 16.9 / 16.4 | 2372.8 | 1.31x | 1.85x | pass | fail |
-| browser_req | 1245 | 342.4 / 338.4 | 214.9 / 213.7 | 198.3 / 195.7 | 150.9 / 150.1 | 180.2 / 178.9 | 8248.0 | 1.42x | 1.31x | pass | fail |
-| big_100_headers | 7572 | 1863.5 / 1833.8 | 1191.4 / 1164.0 | 1106.0 / 1094.9 | 804.0 / 791.4 | 1119.7 / 1105.8 | 9418.5 | 1.48x | 1.38x | pass | fail |
-| post_cl | 1205 | 69.7 / 67.9 | 62.5 / 61.3 | 66.6 / 64.7 | 49.5 / 48.8 | 60.7 / 60.3 | 24321.1 | 1.26x | 1.35x | pass | fail |
-| chunked_req | 4404 | 68.7 / 67.2 | 67.3 / 65.8 | 72.3 / 70.8 | 46.9 / 45.9 | 58.2 / 57.6 | 93889.8 | 1.43x | 1.54x | pass | fail |
-| response_reason | 440 | 145.2 / 141.4 | 131.2 / 128.0 | 121.2 / 119.1 | 94.5 / 93.2 | 118.7 / 117.7 | 4656.5 | 1.39x | 1.28x | pass | fail |
-| chunked_decode_4k | 4229 | 169.3 / 165.9 | 169.0 / 164.3 | 403.8 / 394.9 | 389.7 / 382.1 | 453.1 / 441.1 | 10851.8 | 0.43x | 1.04x | fail | fail |
+| minimal_get | 37 | 31.4 / 25.4 | 36.6 / 28.1 | 51.2 / 38.0 | 26.7 / 19.9 | 70.5 / 52.1 | 1385.0 | 1.37x | 1.92x | pass | fail |
+| browser_req | 1245 | 605.1 / 489.2 | 387.8 / 289.3 | 352.8 / 267.1 | 279.2 / 209.2 | 919.2 / 686.0 | 4458.5 | 1.39x | 1.26x | pass | fail |
+| big_100_headers | 7572 | 3321.5 / 2464.1 | 2135.0 / 1607.8 | 1939.9 / 1481.8 | 1510.0 / 1131.2 | 5540.9 / 4078.2 | 5014.7 | 1.41x | 1.28x | pass | fail |
+| post_cl | 1205 | 125.2 / 95.4 | 111.1 / 83.6 | 117.2 / 87.3 | 91.2 / 69.2 | 330.2 / 245.6 | 13211.6 | 1.22x | 1.29x | pass | fail |
+| chunked_req | 4404 | 123.2 / 92.9 | 116.8 / 91.2 | 127.5 / 95.8 | 83.7 / 62.7 | 330.5 / 241.6 | 52591.9 | 1.40x | 1.52x | pass | fail |
+| response_reason | 440 | 254.9 / 193.5 | 235.8 / 176.1 | 215.6 / 164.3 | 178.5 / 134.3 | 662.0 / 502.1 | 2464.4 | 1.32x | 1.21x | pass | fail |
+| chunked_decode_4k | 4229 | 297.9 / 229.5 | 298.0 / 223.1 | 719.3 / 541.4 | 284.7 / 212.8 | 280.5 / 207.6 | 14854.3 | 1.05x | 2.53x | pass | fail |
 
 Summary:
 
-- **Step 1** (≤ pico `-O3 -march=native` and ≤ verilith): **6/7 pass**.
-  All six head-parsing messages pass; `chunked_decode_4k` beats verilith
-  (1.04x) but is 0.43x of pico native (389.7 ns vs 169.0 ns).
-- **Step 2** (≤ 1/2 of both): **0/7 pass**. Head parsing is 1.26–1.48x pico
-  native and 1.28–1.85x verilith; the remaining gap is documented below with
-  instruction counts and harness-representation limits.
-- Noise is substantial on this machine (per-run medians moved by ~10–15%);
+- **Step 1** (≤ pico `-O3 -march=native` and ≤ verilith): **7/7 pass**.
+  The six head-parsing messages remain faster than both references;
+  `chunked_decode_4k` now passes as well (1.05x pico native, 2.53x verilith).
+- **Step 2** (≤ 1/2 of both): **0/7 pass**. Head parsing is 1.22–1.41x pico
+  native and 1.21–1.92x verilith; `chunked_decode_4k` is 1.05x pico native and
+  2.53x verilith. The remaining gaps are documented below with instruction
+  counts and primitive limits.
+- Noise is substantial on this machine (per-run medians moved by ~10–20%);
   the 45-sample median/min above is the reference run. pico `-O3` (without
   `-march=native`) is noticeably slower than the native build on SIMD-header
   inputs, which is why both pico columns are reported.
 
+## Fourth-round changes measured here
+
+1. **Header hot path** (`src/scan.anl`, `src/parse.anl`):
+   - tchar field names are classified with a two-level nibble table using
+     `simd.shr_u8` + two `simd.shuffle_u8` lookups (the `pshufb` zero-lane
+     behavior handles bytes ≥ 0x80 without masking); the first non-tchar byte
+     is checked with one bit test instead of a separate colon mask and
+     `ctz`/compare.
+   - 32-byte header blocks use `simd.load_str32_unchecked` where bounds are
+     proven; continuation scans are unrolled two blocks at a time and compute
+     both stop masks before branching; the final partial window reuses the
+     last 32 bytes with a shifted mask.
+   - leading SP and trailing-space checks reuse the SP mask; CRLF/OWS checks
+     share a compact finish helper; the loop uses early returns instead of a
+     `done` flag.
+   - framing folds and `vec.append_u32_4` span stores stay in the same pass.
+2. **Chunked decoder** (`src/chunked.anl`): replaced the `std.vec` of `u32`
+   byte elements with the compact `bytes` buffer. The one-shot fast path uses
+   a 16-byte SIMD load (`simd.load_str16_unchecked`) for the size line and CR
+   search, validates digit-only chunk sizes with a vector range mask, extracts
+   up to 3-digit values directly from the XMM register (`simd.extract`), copies
+   payloads with `bytes.copy_within` (with an inline 256-byte fast path), and
+   validates trailer lines with a 16-byte SIMD mask fast path. The general
+   22-state strict state machine is unchanged semantically and uses
+   `bytes.get_u8`/`bytes.copy_within` for incremental/split inputs.
+3. **Benchmark harness**: chunked buffer uses `bytes` as above; see the copy
+   note in the message-set section.
+
 ## Instruction-level analysis (callgrind)
 
-Callgrind instruction counts are stable and explain the timings. The header
-counts are for a small-iteration harness (`_cg_bench`-style warmup + 200
-iterations) built with the same compiler flags; the chunked count includes the
-benchmark's reset copy and `chunked_decode` in the same 100-iteration loop.
+Callgrind instruction counts are stable and explain the timings. Head counts
+are per parse (100 timed iterations × 10 warmup = 110 parses, divided by 110);
+the chunked count includes the per-iteration 4229-byte restore copy and
+`chunked_decode` in the same 100-iteration loop (no warmup in the chunked
+benchmark entry).
 
-| Message | Parse function (incl.) instructions / iteration | `parse_headers_block` instructions / parse | Notes |
+| Message | Parse function (incl.) instructions / parse | `parse_headers_block` instructions / parse | Notes |
 | --- | ---: | ---: | --- |
-| minimal_get | 377 (`parse_request`) | 206 | one header, tail-window path + function/result overhead |
-| browser_req | 2,487 (`parse_request`) | 2,193 | ~137 instr/header; long Cookie/UA lines need continuation scans |
-| big_100_headers | 13,845 (`parse_request`) | 13,674 | ~137 instr/header; 3 × 32 B loads per 76 B line |
-| post_cl | 1,015 (`parse_request`) | 844 | ~6 headers + Content-Length parsing |
-| chunked_req | 951 (`parse_request`) | 781 | TE name/value fast path (`chunked` SWAR compare) |
-| response_reason | 1,765 (`parse_response`) | 1,590 | ~133 instr/header + status/reason parse |
-| chunked_decode_4k | 7,975 incl. memmove (5,759 main exclusive + 2,001 libc memmove) | — | 4,229 B input → 16.9 KiB u32 buffer; ~2.1k instr appending input, ~16 × `copy_within_u32` + memmove |
+| minimal_get | 369 (`parse_request`) | 198 | one tail-window header, result/framing overhead |
+| browser_req | 2,266 (`parse_request`) | 1,972 | ~123 instr/header; long Cookie/UA continuation scans |
+| big_100_headers | 12,546 (`parse_request`) | 12,376 | ~124 instr/header; 3 × 32 B loads per ~76 B line |
+| post_cl | 936 (`parse_request`) | 765 | 6 headers + Content-Length parsing |
+| chunked_req | 857 (`parse_request`) | 687 | TE name/value fast path |
+| response_reason | 1,654 (`parse_response`) | 1,479 | ~123 instr/header + status/reason parse |
+| chunked_decode_4k | 1,840 main + 430 libc memmove = 2,270 / iteration | — | restore copy 4229 B (libc memmove) + 16 chunk headers/payload copies; 256 B payload copies inline |
 
-Before this round's changes, the same callgrind setup measured `browser_req`
-2,782, `big_100_headers` 17,376, `post_cl` 1,271, `chunked_req` 1,504+271
-(`parse_te_list`), `response_reason` 2,224 header instructions per parse, and
-`chunked_decode_4k` 11,210 instructions per iteration. The current counts are
-down ~21–48% for head parsing and ~29% for chunked decoding.
+For comparison, the previous round measured `browser_req` 2,487, `big_100_headers`
+13,845, `post_cl` 1,015, `chunked_req` 951, `response_reason` 1,765 and
+`chunked_decode_4k` 7,975 instructions (with u32 buffer copies). The fourth-round
+head changes reduce head instruction counts by ~6–10%; `big_100_headers` is
+~124 instructions/header (down from ~137). The chunked decoder drops the u32
+expansion/payload compaction cost, leaving a compact-byte copy and SIMD header
+parse path.
 
 ### Head parsing breakdown (big_100_headers)
 
-Per ~76-byte header line (~137 instructions/header):
+Per ~76-byte header line (~124 instructions/header):
 
-- 1 × 32-byte `simd.load_str32` for the line start + name-good mask
-  (`mask32_name_good` = 10 vector ops) + colon/space masks;
-- 2 × 32-byte continuation loads + stop masks (the first block at `p` finds no
-  stop for a 76-byte line, so the unrolled 2-block scanner reads `p+32` and
-  `p+64`);
-- 14 instructions for `vec.append_u32_4` span write;
-- ~10 instructions loop/completion/folding dispatch; ~6–8 instructions for
-  CRLF/trailing-OWS checks.
+- first 32-byte block load + nibble-table tchar classification (7 vector ops +
+  movemask/bit test) + colon bit test;
+- SP mask leading/trailing handling, control/DEL stop mask on the first block;
+- two continuation 32-byte stop-mask loads (unrolled pair with a single branch);
+- value-end checks (scalar CRLF load/compare, trailing-space fallback), span
+  append (`vec.append_u32_4` ~15 instructions), and framing fold (~9
+  instructions for common 12-byte names);
+- loop/tail dispatch overhead.
 
 The fast path falls back to `parse_one_header` for partial lines, tabs,
-leading/trailing OWS, unusual tchar headers and malformed input, so unusual
-shapes remain fully correct at the cost of scalar parsing.
+multi-space/trailing OWS, unusual tchars, or malformed input, so unusual shapes
+remain fully strict at the cost of scalar parsing.
 
-### Why the remaining performance targets are not reached
+### Why Step 2 is not reached
 
-1. **Header lines need per-block vector masks and per-header span writes.**
-   `big_100_headers` and `browser_req` scan 76-byte lines with three 32-byte
-   blocks (one for name/colon, two continuation stop scans). The available SIMD
-   primitives only expose `eq/lt/gt/and/or/not/shuffle_u8/movemask`, with no
-   byte shift for a shuffled high-nibble classification and no `pcmpestri`
-   wrapper. The name mask is 10 vector ops, and `vec.append_u32_4` is an
-   inline runtime primitive with ~14 instructions including handle/capacity
-   checks. Reaching 2× pico on 100-header lines would require roughly 95–100
-   instructions/header (currently ~137) while keeping the same checks;
-   compiler experiments that added predicates/register pressure regressed
-   instruction counts due to spills (measured variants are not kept).
-2. **Small-message fixed costs.** `minimal_get` executes 377 instructions per
-   parse, of which 206 are in `parse_headers_block` (tail shifted-window fast
-   path + span append/fold + result struct packing). `pico`'s SSE4.2
-   `pcmpestri` finds the line end in one instruction per 16 B, whereas the
-   AnLang fast path computes separate u8x32 masks. The anhttp1 result is 1.31x
-   pico native and 1.85x verilith (Step 1 passes, Step 2 is not reachable with
-   the current 32-bit span-vector API and result layout).
-3. **Chunked decode is dominated by the u32-vector benchmark floor.**
-   Both pico/verilith and anhttp1 copy the input once per iteration, but
-   `std.vec` stores one byte per `u32` element:
-   - `append_str_u32` of 4,229 bytes expands to 16,916 bytes and costs ~2,112
-     instructions per iteration (8 instructions per 16 input bytes);
-   - 16 chunk payloads were compacted with 16 `vec.copy_within_u32` calls
-     (each with handle/bounds checks + libc `memmove`); together with
-     `memmove` this is ~2,001 + ~1,000 instructions per iteration and moves
-     16.9 KiB, 4× the byte copy pico/verilith perform;
-   - a standalone component microbenchmark in the same environment measured
-     the append and 16-copy portions alone at ~1.6–1.8× pico's whole
-     `chunked_decode_4k` time (e.g. pico 174 ns while append+copy alone was
-     ~277 ns on that run), before any chunk-size/trailer parsing.
-   The fast decoder path itself (hex size parsing with branchless validation,
-   CRLF checks, strict trailer fast path, incremental fallback) reduced total
-   decode-loop instructions by ~29%, but the remaining appended-input and
-   in-place compaction cost makes Step 1 vs pico and Step 2 physically
-   unreachable under the current `vec u32` API/harness. Changing the harness to
-   skip the copy or using a different buffer representation was not done
-   because it would change the measurement methodology.
+1. **Header fixed per-line costs.** Even with 32-byte masks and the nibble
+   table, `big_100_headers` spends ~124 instructions/header: ~15 for the
+   `vec.append_u32_4` span write, ~9 for framing folding, ~10 loop/dispatch,
+   ~20 for the two continuation blocks, and ~25 for first-block classification
+   and CRLF/OWS checks. Reaching 2x pico on 100-header lines needs roughly
+   ~95–100 instructions/header while keeping the same strict checks and result
+   layout; the span vector layout and `std.vec` capacity checks are fixed by
+   the public API and no unchecked span-store primitive exists.
+2. **Small-message fixed costs.** `minimal_get` executes 369 instructions per
+   parse (198 in `parse_headers_block`), dominated by the tail-window
+   header parse, table loads, result struct packing, framing checks, and
+   `vec.append_u32_4`; reaching the Step 2 target would require roughly half
+   that fixed overhead, which is not available without a cheaper result/span
+   representation and unchecked byte access.
+3. **Chunked decode copy floor.** `chunked_decode_4k` is now 2,270
+   instructions/iteration (1,840 main + 430 libc memmove), compared with pico's
+   ~3,272 total instructions at equal timing: pico's `phr_decode_chunked` alone
+   is ~2,335 instructions plus ~917 libc copy instructions. The anhttp1 loop
+   still spends:
+   - ~430 libc instructions for the single 4229-byte work-buffer restore
+     `memmove` (required to match pico/verilith's per-iteration input copy);
+   - ~16 × inline 256-byte payload copies (each ~16 vector moves plus ~10
+     bounds checks in the `bytes.copy_within` wrapper);
+   - per-chunk `bytes.as_string` view acquisition (the view is invalidated by
+     the required in-place `copy_within`, so it cannot be kept across
+     iterations under the documented `bytes` contract), SIMD size-line parse,
+     CRLF validation, and loop control;
+   - decoder state read/write/reset (`vec` handle checks).
+   Step 2 would need the entire loop (including the work-buffer copy) below
+   ~1,636 instruction-equivalents; the copy and per-chunk `bytes` API checks
+   alone leave too little headroom. Achieving 2x pico would require either a
+   faster string↔bytes copy primitive (libc-grade copy for `bytes.append_str`
+   or an unchecked byte view) or an API change that avoids the per-iteration
+   full-buffer restore copy, which would change the measured workload and is
+   intentionally not done.
 
 ## Missing / useful compiler primitives (not modified here)
 
-1. **Unchecked SIMD load for proven-in-bounds offsets**:
-   `simd.load_str32_unchecked(s, off)` would remove the per-call
-   bounds/slow-path branch in continuation and tail windows; current hot paths
-   add explicit guard branches and duplicated slow-path IR.
-2. **Faster byte classification**: a `pcmpestri`/`pcmpistri` wrapper or a
-   vector shift plus `pshufb` nibble-table classification would collapse the
-   10-op case-folded tchar mask into a few instructions. `shuffle_u8` exists,
-   but without a vector right-shift there is no direct high-nibble table
-   lookup.
-3. **u8 byte view / unchecked element access for `std.vec`** (or a mutable
-   `bytes`/`u8` vector type): `vec.get_u32` emits handle + bounds checks per
-   byte (~8 instructions), and u32 storage multiplies copies 4×. This is the
-   dominant limit for `chunked_decode_4k`; `vec.as_slice_u8` or
-   `vec.get_byte_unchecked` plus a bulk byte copy/memmove without per-chunk
-   handle checks would allow an in-place byte decoder and SIMD CRLF scanning.
-4. **No-inline/cold attributes or explicit register-pressure control** for
-   large generated functions: compiler inlining heuristics for the scalar
-   fallback and tail paths materially change spills in the hot header loop;
-   `alwaysinline` was used only via the existing IR wrapper for the SIMD load.
-5. **A cheaper bulk store primitive for span tables** (e.g. appending 16 bytes
-   at once) is not needed for correctness but would trim ~5–8 instructions per
-   header from `vec.append_u32_4` plus its per-call checks.
+1. **Unchecked scalar byte access and faster string↔bytes bulk copy**:
+   `str.byte_at`/`str.load_*_le` emit bounds checks in hot loops (the chunk
+   CRLF check and header scalar checks still pay them), and
+   `bytes.append_str`/`anl_bytes_copy` lowers to a 16-byte copy loop
+   (~1,578 instructions for 4,229 bytes vs ~430 for glibc memcpy/memmove).
+   An unchecked `str.byte_at`/load or a memcpy-backed bulk append would remove
+   a large fixed cost from any chunked API path that copies strings.
+2. **Bulk mutable byte view / unchecked `bytes.copy_within`**: `bytes` exposes
+   a handle and 15 bounds/alias checks per `copy_within` call; a byte-slice
+   view with unchecked copy/memmove or a direct pointer/offset bulk store would
+   allow a compact chunk copy loop without per-chunk checks and make 2x
+   feasible for `chunked_decode_4k`. `bytes.as_string` also clamps start/length
+   on every call; because `copy_within` invalidates views, the fast loop must
+   re-acquire a view per chunk.
+3. **Cheaper result/span representation or bulk span store**: the public
+   `std.vec u32` span table costs ~15 instructions/header for
+   `vec.append_u32_4`; a 4-word unchecked store or a 16-byte span append would
+   remove ~10 instructions/header.
+4. **Vector classification / byte extraction**: the nibble-table tchar mask
+   still costs a `shr_u8` (two x86 ops) + two `pshufb` + and + zero compare +
+   movemask per header block; a `pcmpestri`/range-compare wrapper, or a
+   `pshufb`-based single-lookup classification with direct invalid-lane masks,
+   would cut several vector ops. Constant-index `simd.extract` is useful
+   (`vpextrb`), while variable-index extraction remains avoided.
+5. **No-inline/cold attributes and register-pressure control**: the large
+   inlined fast path plus fallback adds stack spills around the
+   `bytes.copy_within` call in the chunked loop and duplicated cold checks in
+   the header loop; explicit cold outlining would reduce live-range pressure.
 
 ## Reproduce
 

@@ -17,6 +17,24 @@ Entries are generated from conventional commit subjects.
   verilith (`target-cpu=native`), anhttp1 `--cpu native`, and anhttp1
   `--cpu baseline`, with repeat aggregation for 3×15-round runs.
 
+### Changed
+
+- Fourth-round optimization: header parsing now uses a two-level nibble-table
+  tchar classifier (`simd.shr_u8` + `simd.shuffle_u8`), unchecked 32-byte loads
+  where bounds are proven, paired continuation scans with combined masks, and
+  mask-based leading/trailing OWS checks, cutting head instruction counts by
+  roughly 6–10% (`big_100_headers` is ~124 instructions/header).
+- The chunked decoder now operates on a compact mutable `bytes` buffer instead
+  of a `std.vec` of `u32` byte elements. The one-shot fast path uses a 16-byte
+  SIMD size-line parser, vector digit validation, inline 256-byte payload
+  copies, and a 16-byte SIMD trailer-line validator; the strict 22-state
+  general path and split semantics are unchanged. `chunked_decode_4k` now
+  passes Step 1 against pico native and verilith.
+- Benchmark chunked buffering follows the `bytes` API: the timed loop keeps a
+  pristine half in the same buffer and restores a full 4229-byte work copy per
+  iteration (same copy size as pico/verilith), and the documentation reports
+  the fourth-round 3×15 five-column results.
+
 ## [0.1.0] - 2026-12-20
 
 Initial public release of the strict HTTP/1.1 head parser and chunked decoder.

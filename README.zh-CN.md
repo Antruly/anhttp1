@@ -34,9 +34,10 @@ anhttp1 用一个小型、无第三方依赖的 AnLang 代码库实现 RFC 9112 
 - **对齐 llhttp 合规性**：功能基准是 **verilith-http 0.1.0 严格模式**（7117 条差分
   记录），并额外与 **llhttp 9.5.0 严格模式** 对拍（6700 条记录）。所有 llhttp
   差异都归入 `docs/COMPLIANCE.md` 记录的 11 类 RFC 白名单。
-- **Chunked 解码器**：与 verilith-http `CState` 一致的 22 状态严格状态机，包含
-  chunk 扩展、trailers、64 位上溢拒绝、逐字节切分不变性，以及完整标准 chunked
-  body 的快速路径（批量 `vec.copy_within_u32` 搬移）。
+- **Chunked 解码器**：与 verilith-http `CState` 一致的 22 状态严格状态机，在紧凑
+  可变 `bytes` 缓冲上原地解码，包含 chunk 扩展、trailers、64 位上溢拒绝、逐字节
+  切分不变性，以及完整标准 chunked body 的 SIMD/字节快速路径
+  （`bytes.copy_within` 压缩，256 字节负载内联拷贝）。
 - **SIMD 友好**：u8x32 向量掩码解析头名/头值，融合的 32 字节头行快速路径，
   framing 头名使用 64 位无分支比较；不常见形状自动回退到完整标量解析器。
 - **零拷贝 span**：头名/头值保存为调用方 `std.vec` 中的 `[name_off, name_len,
@@ -158,17 +159,22 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 (import "../src/model.anl" (only chunked_result))
 
 (let dec (call chunked_new))                 ; 或 (call chunked_keeping_trailers)
-(let body (vec.new_u32 (const u64 8192)))    ; 每个 u32 元素表示一字节 (0..255)
-;; 将编码后的字节装入 body 后：
+(let body (bytes.new (const u64 8192)))      ; 紧凑字节缓冲
+(let ok (bytes.append_str body encoded))     ; 或 append_range / append_u8
+;; 在前 len 字节内原地解码：
 (let r (call chunked_decode dec body len))
 ;; r.status: 0=More，1=Done，2=Invalid；r.out=解码字节数；
-;; Done 时 r.rest=body 后未消费字节数
-(call chunked_free dec)
+;; 解码结果在 [0, out)；Done 时 r.rest=其后未消费字节数
+(let text (bytes.slice_to_string body (const u64 0) r.out))
+(drop ok) (call chunked_free dec) (bytes.free body)
 ```
 
-解码器在 u32 字节缓冲前部原地解码，严格状态机与 verilith-http 22 个状态一致，
-支持 chunk 扩展、trailers、64 位上溢拒绝与逐字节切分一致。`chunked_keeping_trailers`
-在 trailer 段起点停止（pico `consume_trailer=0` 语义）。
+解码器在紧凑 `bytes` 字节缓冲前部原地解码，严格状态机与 verilith-http 22 个状态
+一致，支持 chunk 扩展、trailers、64 位上溢拒绝与逐字节切分一致。用
+`bytes.slice_to_string`/`bytes.as_string`（或 `bytes.get_u8`）读取解码结果；快速路径
+使用 SIMD 解析 chunk 大小行并内联拷贝常见 256 字节负载，扩展、部分输入或不常见
+语法回退到完整严格状态机。`chunked_keeping_trailers` 在 trailer 段起点停止
+（pico `consume_trailer=0` 语义）。
 
 ### 增量 / 切分输入
 
@@ -217,13 +223,13 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 
 | 消息 | 字节 | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | 第一步 | 第二步 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 18.1 / 16.7 | 20.4 / 20.1 | 28.9 / 27.9 | 15.6 / 15.2 | 16.9 / 16.4 | 2372.8 | 1.31x | 1.85x | 通过 | 未通过 |
-| browser_req | 1245 | 342.4 / 338.4 | 214.9 / 213.7 | 198.3 / 195.7 | 150.9 / 150.1 | 180.2 / 178.9 | 8248.0 | 1.42x | 1.31x | 通过 | 未通过 |
-| big_100_headers | 7572 | 1863.5 / 1833.8 | 1191.4 / 1164.0 | 1106.0 / 1094.9 | 804.0 / 791.4 | 1119.7 / 1105.8 | 9418.5 | 1.48x | 1.38x | 通过 | 未通过 |
-| post_cl | 1205 | 69.7 / 67.9 | 62.5 / 61.3 | 66.6 / 64.7 | 49.5 / 48.8 | 60.7 / 60.3 | 24321.1 | 1.26x | 1.35x | 通过 | 未通过 |
-| chunked_req | 4404 | 68.7 / 67.2 | 67.3 / 65.8 | 72.3 / 70.8 | 46.9 / 45.9 | 58.2 / 57.6 | 93889.8 | 1.43x | 1.54x | 通过 | 未通过 |
-| response_reason | 440 | 145.2 / 141.4 | 131.2 / 128.0 | 121.2 / 119.1 | 94.5 / 93.2 | 118.7 / 117.7 | 4656.5 | 1.39x | 1.28x | 通过 | 未通过 |
-| chunked_decode_4k | 4229 | 169.3 / 165.9 | 169.0 / 164.3 | 403.8 / 394.9 | 389.7 / 382.1 | 453.1 / 441.1 | 10851.8 | 0.43x | 1.04x | 未通过 | 未通过 |
+| minimal_get | 37 | 31.4 / 25.4 | 36.6 / 28.1 | 51.2 / 38.0 | 26.7 / 19.9 | 70.5 / 52.1 | 1385.0 | 1.37x | 1.92x | 通过 | 未通过 |
+| browser_req | 1245 | 605.1 / 489.2 | 387.8 / 289.3 | 352.8 / 267.1 | 279.2 / 209.2 | 919.2 / 686.0 | 4458.5 | 1.39x | 1.26x | 通过 | 未通过 |
+| big_100_headers | 7572 | 3321.5 / 2464.1 | 2135.0 / 1607.8 | 1939.9 / 1481.8 | 1510.0 / 1131.2 | 5540.9 / 4078.2 | 5014.7 | 1.41x | 1.28x | 通过 | 未通过 |
+| post_cl | 1205 | 125.2 / 95.4 | 111.1 / 83.6 | 117.2 / 87.3 | 91.2 / 69.2 | 330.2 / 245.6 | 13211.6 | 1.22x | 1.29x | 通过 | 未通过 |
+| chunked_req | 4404 | 123.2 / 92.9 | 116.8 / 91.2 | 127.5 / 95.8 | 83.7 / 62.7 | 330.5 / 241.6 | 52591.9 | 1.40x | 1.52x | 通过 | 未通过 |
+| response_reason | 440 | 254.9 / 193.5 | 235.8 / 176.1 | 215.6 / 164.3 | 178.5 / 134.3 | 662.0 / 502.1 | 2464.4 | 1.32x | 1.21x | 通过 | 未通过 |
+| chunked_decode_4k | 4229 | 297.9 / 229.5 | 298.0 / 223.1 | 719.3 / 541.4 | 284.7 / 212.8 | 280.5 / 207.6 | 14854.3 | 1.05x | 2.53x | 通过 | 未通过 |
 <!-- BENCH_TABLE_END -->
 
 ## 文档
