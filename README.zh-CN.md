@@ -18,9 +18,9 @@
 </div>
 
 > [!NOTE]
-> anhttp1 只做解析器，不做服务器也不做传输层。它读取不可变字节切片，把零拷贝头部
-> span 写入调用方传入的 `std.vec`（`u32`），返回 `parse_result`；除 span 向量扩容外
-> 不分配内存。
+> anhttp1 只做解析器，不做服务器也不做传输层。它读取不可变字节切片，为每个头部
+> 字段行向调用方传入的 `std.vec`（`u32`）写入一个行起始偏移（span），返回
+> `parse_result`；除 span 向量扩容外不分配内存。
 
 ## 概述
 
@@ -36,12 +36,13 @@ anhttp1 用一个小型、无第三方依赖的 AnLang 代码库实现 RFC 9112 
   差异都归入 `docs/COMPLIANCE.md` 记录的 11 类 RFC 白名单。
 - **Chunked 解码器**：与 verilith-http `CState` 一致的 22 状态严格状态机，在紧凑
   可变 `bytes` 缓冲上原地解码，包含 chunk 扩展、trailers、64 位上溢拒绝、逐字节
-  切分不变性，以及完整标准 chunked body 的 SIMD/字节快速路径
-  （`bytes.copy_within` 压缩，256 字节负载内联拷贝）。
+  切分不变性，以及完整标准 chunked body 的快速路径（64 位大小行识别、流水化
+  payload CRLF/下一行字载入、256 字节负载内联拷贝）。
 - **SIMD 友好**：u8x32 向量掩码解析头名/头值，融合的 32 字节头行快速路径，
   framing 头名使用 64 位无分支比较；不常见形状自动回退到完整标量解析器。
-- **零拷贝 span**：头名/头值保存为调用方 `std.vec` 中的 `[name_off, name_len,
-  value_off, value_len]`，`str.slice` 直接返回输入缓冲区视图。
+- **零拷贝 span**：每个头字段行在调用方 `std.vec` 中保存一个行起始字节偏移；
+  `header_name`/`header_value` 从已验证的行扫描出名称/值 span（并裁剪 OWS），
+  `str.slice` 直接返回输入缓冲区视图。
 
 ## 快速开始
 
@@ -155,7 +156,7 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 ```anl
 (import "../src/chunked.anl"
   (only chunked_new chunked_keeping_trailers chunked_decode
-        chunked_free chunked_in_data))
+        chunked_decode_at chunked_free chunked_in_data))
 (import "../src/model.anl" (only chunked_result))
 
 (let dec (call chunked_new))                 ; 或 (call chunked_keeping_trailers)
@@ -167,6 +168,15 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 ;; 解码结果在 [0, out)；Done 时 r.rest=其后未消费字节数
 (let text (bytes.slice_to_string body (const u64 0) r.out))
 (drop ok) (call chunked_free dec) (bytes.free body)
+```
+
+一次性的非重叠输入/输出区域解码可使用无状态偏移接口：
+
+```anl
+;; 从 buf[in_off..in_off+len] 解码到 buf[out_off..]（区域不重叠），每次调用为全新状态，
+;; 消费 trailers（与 chunked_new 一致）
+(let r2 (call chunked_decode_at body in_off len out_off))
+;; r2.out = 解码字节数；Done 时 r2.rest = 其后未消费字节数
 ```
 
 解码器在紧凑 `bytes` 字节缓冲前部原地解码，严格状态机与 verilith-http 22 个状态
@@ -216,20 +226,20 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 
 完整协议、编译参数、原始数据、callgrind 指令级分析与限制说明见
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。摘要（中位 / 最小 ns/请求；`taskset -c 0`；
-3 × 15 轮交替共 45 个样本，与 BENCHMARKS.md 同一轮测量更新）：
+5 × 15 轮交替共 75 个样本，与 BENCHMARKS.md 同一轮测量更新）：
 
 <!-- BENCH_TABLE_START -->
-数值为 3 × 15 轮交替测量（每个工具/消息 45 个样本）的中位数 / 最小值 ns/请求，`taskset -c 0`；编译参数见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+数值为 5 × 15 轮交替测量（每个工具/消息 75 个样本）的中位数 / 最小值 ns/请求，`taskset -c 0`；编译参数见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。最终运行机器噪声较大（中位数整体上移而比值一致），详见 BENCHMARKS.md。
 
 | 消息 | 字节 | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | 第一步 | 第二步 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 31.4 / 25.4 | 36.6 / 28.1 | 51.2 / 38.0 | 26.7 / 19.9 | 70.5 / 52.1 | 1385.0 | 1.37x | 1.92x | 通过 | 未通过 |
-| browser_req | 1245 | 605.1 / 489.2 | 387.8 / 289.3 | 352.8 / 267.1 | 279.2 / 209.2 | 919.2 / 686.0 | 4458.5 | 1.39x | 1.26x | 通过 | 未通过 |
-| big_100_headers | 7572 | 3321.5 / 2464.1 | 2135.0 / 1607.8 | 1939.9 / 1481.8 | 1510.0 / 1131.2 | 5540.9 / 4078.2 | 5014.7 | 1.41x | 1.28x | 通过 | 未通过 |
-| post_cl | 1205 | 125.2 / 95.4 | 111.1 / 83.6 | 117.2 / 87.3 | 91.2 / 69.2 | 330.2 / 245.6 | 13211.6 | 1.22x | 1.29x | 通过 | 未通过 |
-| chunked_req | 4404 | 123.2 / 92.9 | 116.8 / 91.2 | 127.5 / 95.8 | 83.7 / 62.7 | 330.5 / 241.6 | 52591.9 | 1.40x | 1.52x | 通过 | 未通过 |
-| response_reason | 440 | 254.9 / 193.5 | 235.8 / 176.1 | 215.6 / 164.3 | 178.5 / 134.3 | 662.0 / 502.1 | 2464.4 | 1.32x | 1.21x | 通过 | 未通过 |
-| chunked_decode_4k | 4229 | 297.9 / 229.5 | 298.0 / 223.1 | 719.3 / 541.4 | 284.7 / 212.8 | 280.5 / 207.6 | 14854.3 | 1.05x | 2.53x | 通过 | 未通过 |
+| minimal_get | 37 | 63.3 / 29.2 | 74.9 / 32.6 | 104.2 / 45.6 | 27.3 / 11.9 | 112.2 / 49.2 | 1356.3 | 2.75x | 3.82x | 通过 | 通过 |
+| browser_req | 1245 | 1244.6 / 557.3 | 769.4 / 343.4 | 699.8 / 315.7 | 440.3 / 196.0 | 1646.1 / 758.8 | 2827.9 | 1.75x | 1.59x | 通过 | 未通过 |
+| big_100_headers | 7572 | 6660.4 / 2914.2 | 4259.2 / 1906.4 | 3930.9 / 1756.9 | 2634.4 / 1186.4 | 10828.0 / 4880.8 | 2874.3 | 1.62x | 1.49x | 通过 | 未通过 |
+| post_cl | 1205 | 252.6 / 111.9 | 230.2 / 99.6 | 228.3 / 103.6 | 139.5 / 68.7 | 713.7 / 318.6 | 8640.8 | 1.65x | 1.64x | 通过 | 未通过 |
+| chunked_req | 4404 | 249.7 / 110.0 | 242.4 / 107.7 | 244.0 / 112.9 | 131.8 / 61.1 | 689.2 / 312.0 | 33414.3 | 1.84x | 1.85x | 通过 | 未通过 |
+| response_reason | 440 | 506.9 / 227.2 | 466.0 / 210.1 | 423.4 / 190.3 | 261.4 / 117.3 | 1185.0 / 551.3 | 1683.4 | 1.78x | 1.62x | 通过 | 未通过 |
+| chunked_decode_4k | 4229 | 590.6 / 264.6 | 600.0 / 267.2 | 1411.0 / 638.9 | 282.4 / 102.5 | 309.7 / 126.3 | 14975.3 | 2.12x | 5.00x | 通过 | 通过 |
 <!-- BENCH_TABLE_END -->
 
 ## 文档
@@ -244,8 +254,9 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 ## 当前状态
 
 Pre-1.0，活跃开发中。解析、framing、chunked 解码与差分测试在 Linux x86_64 和
-固定 AnLang 工具链快照上全部通过。已知限制与缺失的编译器原语见
-`docs/BENCHMARKS.md` 与 `README.md` 的说明。
+固定 AnLang 工具链快照上全部通过。第一步在 7/7 条基准消息上通过；第二步目前
+`minimal_get` 与 `chunked_decode_4k` 通过，其余 5 条头解析消息的差距与缺失的
+编译器原语见 `docs/BENCHMARKS.md`。
 
 ## License
 

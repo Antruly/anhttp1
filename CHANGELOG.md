@@ -15,9 +15,29 @@ Entries are generated from conventional commit subjects.
   `THIRD_PARTY_NOTICES.md`, `docs/COMPLIANCE.md`, CI and PR-title workflows.
 - Five-column benchmark protocol: pico `-O3`, pico `-O3 -march=native`,
   verilith (`target-cpu=native`), anhttp1 `--cpu native`, and anhttp1
-  `--cpu baseline`, with repeat aggregation for 3×15-round runs.
+  `--cpu baseline`, with repeat aggregation for alternating-round runs.
+- `chunked_decode_at(buf, in_off, len, out_off)` stateless one-shot chunked
+  decoder between non-overlapping buffer regions (fresh state, consumes
+  trailers, returns decoded byte count and unconsumed rest); covered by
+  `tests/logic_test.anl`.
 
 ### Changed
+
+- Fifth-round optimization: header spans are stored as one field-line-start
+  `u32` per header with pre-reserved `vec.set_u32` writes, raw value spans
+  trimmed by `header_value`, packed framing flags, an outlined slow fallback,
+  exact short `GET / HTTP/1.1` and `HTTP/1.1 200 OK` request/status fast paths,
+  a 32-byte target mask fast path, inline packed tail parsing and a
+  `parse_digits8` Content-Length fast path. Callgrind parse instruction counts
+  drop to 188–8,344 per message (about 82 instructions/header on
+  `big_100_headers`).
+- Chunked fast path uses a scalar 64-bit size-line recognizer with repeated
+  size-line caching, pipelined next-header words from payload CRLF loads, and
+  no per-chunk `bytes.as_string` view; the benchmark uses `chunked_decode_at`
+  with pristine input and output regions (full 4229-byte decode per iteration,
+  no restore copy).
+- Benchmark/docs updated to a 5×15-round median/min protocol; Step 1 passes
+  7/7, Step 2 passes on `minimal_get` and `chunked_decode_4k`.
 
 - Fourth-round optimization: header parsing now uses a two-level nibble-table
   tchar classifier (`simd.shr_u8` + `simd.shuffle_u8`), unchecked 32-byte loads

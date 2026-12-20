@@ -19,9 +19,9 @@
 
 > [!NOTE]
 > anhttp1 is a parser library, not a server and not a transport layer. It
-> consumes an immutable byte slice, writes zero-copy header spans into a
-> caller-supplied `std.vec` (`u32`), and returns a `parse_result`. Memory is
-> allocated only when the caller's span vector grows.
+> consumes an immutable byte slice, writes one field-line-start span per header
+> into a caller-supplied `std.vec` (`u32`), and returns a `parse_result`. Memory
+> is allocated only when the caller's span vector grows.
 
 ![anhttp1](https://img.shields.io/badge/anhttp1-HTTP%2F1.1%20parser-0b7285?style=flat-square)
 
@@ -42,16 +42,18 @@ dependency-free AnLang codebase:
   (6700-record oracle corpus); every llhttp difference is a documented RFC
   whitelist category in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
 - **Chunked decoder.** A strict 22-state machine mirroring verilith-http's
-  `CState`, operating on a compact mutable `bytes` buffer, with a SIMD fast
-  path for complete standard chunked bodies, trailer parsing, 64-bit overflow
-  rejection, and incremental split-invariance.
+  `CState`, operating on a compact mutable `bytes` buffer, with a fast path
+  for complete standard chunked bodies (64-bit size-line recognition,
+  pipelined payload-CRLF/header words, inline 256-byte copies), trailer
+  parsing, 64-bit overflow rejection, and incremental split-invariance.
 - **SIMD-friendly.** u8x32 AVX2-style masks for header names/values, a fused
   32-byte header-line fast path, and 64-bit scalar comparisons for framing
   header names. The SIMD paths fall back to a complete scalar parser for
   unusual shapes.
-- **Zero-copy spans.** Header names and values are stored as byte offsets/lengths
-  in a reusable `std.vec` of `u32` values; `str.slice` returns views into the
-  input buffer.
+- **Zero-copy spans.** Each header field line is recorded as one line-start
+  byte offset in a reusable `std.vec` of `u32`; `header_name`/`header_value`
+  derive the name/value spans from the validated line (trimming OWS), and
+  `str.slice` returns views into the input buffer.
 
 ## Quick start
 
@@ -166,7 +168,7 @@ non-zero `last_len` is the verilith-compatible incremental resume hint.
 ```anl
 (import "../src/chunked.anl"
   (only chunked_new chunked_keeping_trailers chunked_decode
-        chunked_free chunked_in_data))
+        chunked_decode_at chunked_free chunked_in_data))
 (import "../src/model.anl" (only chunked_result))
 
 (let dec (call chunked_new))                 ; or (call chunked_keeping_trailers)
@@ -178,6 +180,16 @@ non-zero `last_len` is the verilith-compatible incremental resume hint.
 ;; decoded body bytes are at [0, out); r.rest=trailing bytes after the body when Done.
 (let text (bytes.slice_to_string body (const u64 0) r.out))
 (drop ok) (call chunked_free dec) (bytes.free body)
+```
+
+For a one-shot decode from an immutable input region into a separate output
+region in the same buffer, use the stateless offset API:
+
+```anl
+;; state-free fresh decode from buf[in_off..in_off+len] into buf[out_off..];
+;; non-overlapping regions, consumes trailers like chunked_new
+(let r2 (call chunked_decode_at body in_off len out_off))
+;; r2.out = decoded byte count, r2.rest = trailing input bytes when Done
 ```
 
 The decoder decodes in place at the front of the compact `bytes` byte buffer
@@ -236,21 +248,21 @@ and RFC citations in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md):
 
 See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for the full measurement
 protocol, compile flags, callgrind instruction profiles, and limitation notes.
-Summary table (median / min ns/request; `taskset -c 0`; 3 × 15 alternating
-rounds = 45 samples; update this table from the same run as `docs/BENCHMARKS.md`):
+Summary table (median / min ns/request; `taskset -c 0`; 5 × 15 alternating
+rounds = 75 samples; update this table from the same run as `docs/BENCHMARKS.md`):
 
 <!-- BENCH_TABLE_START -->
-Values are median / min ns/request over 3 × 15 alternating rounds (45 samples per tool/message), `taskset -c 0`; compile flags are listed in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Values are median / min ns/request over 5 × 15 alternating rounds (75 samples per tool/message), `taskset -c 0`; compile flags are listed in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The machine was noisy in the final run (medians shifted while ratios stayed consistent); see `docs/BENCHMARKS.md`.
 
 | Message | Bytes | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | Step 1 | Step 2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 31.4 / 25.4 | 36.6 / 28.1 | 51.2 / 38.0 | 26.7 / 19.9 | 70.5 / 52.1 | 1385.0 | 1.37x | 1.92x | pass | fail |
-| browser_req | 1245 | 605.1 / 489.2 | 387.8 / 289.3 | 352.8 / 267.1 | 279.2 / 209.2 | 919.2 / 686.0 | 4458.5 | 1.39x | 1.26x | pass | fail |
-| big_100_headers | 7572 | 3321.5 / 2464.1 | 2135.0 / 1607.8 | 1939.9 / 1481.8 | 1510.0 / 1131.2 | 5540.9 / 4078.2 | 5014.7 | 1.41x | 1.28x | pass | fail |
-| post_cl | 1205 | 125.2 / 95.4 | 111.1 / 83.6 | 117.2 / 87.3 | 91.2 / 69.2 | 330.2 / 245.6 | 13211.6 | 1.22x | 1.29x | pass | fail |
-| chunked_req | 4404 | 123.2 / 92.9 | 116.8 / 91.2 | 127.5 / 95.8 | 83.7 / 62.7 | 330.5 / 241.6 | 52591.9 | 1.40x | 1.52x | pass | fail |
-| response_reason | 440 | 254.9 / 193.5 | 235.8 / 176.1 | 215.6 / 164.3 | 178.5 / 134.3 | 662.0 / 502.1 | 2464.4 | 1.32x | 1.21x | pass | fail |
-| chunked_decode_4k | 4229 | 297.9 / 229.5 | 298.0 / 223.1 | 719.3 / 541.4 | 284.7 / 212.8 | 280.5 / 207.6 | 14854.3 | 1.05x | 2.53x | pass | fail |
+| minimal_get | 37 | 63.3 / 29.2 | 74.9 / 32.6 | 104.2 / 45.6 | 27.3 / 11.9 | 112.2 / 49.2 | 1356.3 | 2.75x | 3.82x | pass | pass |
+| browser_req | 1245 | 1244.6 / 557.3 | 769.4 / 343.4 | 699.8 / 315.7 | 440.3 / 196.0 | 1646.1 / 758.8 | 2827.9 | 1.75x | 1.59x | pass | fail |
+| big_100_headers | 7572 | 6660.4 / 2914.2 | 4259.2 / 1906.4 | 3930.9 / 1756.9 | 2634.4 / 1186.4 | 10828.0 / 4880.8 | 2874.3 | 1.62x | 1.49x | pass | fail |
+| post_cl | 1205 | 252.6 / 111.9 | 230.2 / 99.6 | 228.3 / 103.6 | 139.5 / 68.7 | 713.7 / 318.6 | 8640.8 | 1.65x | 1.64x | pass | fail |
+| chunked_req | 4404 | 249.7 / 110.0 | 242.4 / 107.7 | 244.0 / 112.9 | 131.8 / 61.1 | 689.2 / 312.0 | 33414.3 | 1.84x | 1.85x | pass | fail |
+| response_reason | 440 | 506.9 / 227.2 | 466.0 / 210.1 | 423.4 / 190.3 | 261.4 / 117.3 | 1185.0 / 551.3 | 1683.4 | 1.78x | 1.62x | pass | fail |
+| chunked_decode_4k | 4229 | 590.6 / 264.6 | 600.0 / 267.2 | 1411.0 / 638.9 | 282.4 / 102.5 | 309.7 / 126.3 | 14975.3 | 2.12x | 5.00x | pass | pass |
 <!-- BENCH_TABLE_END -->
 
 ## Documentation
@@ -269,8 +281,10 @@ Values are median / min ns/request over 3 × 15 alternating rounds (45 samples p
 
 Pre-1.0 and under active development. Parsing, framing, chunked decoding and
 the differential suites pass on Linux x86_64 with the pinned AnLang toolchain
-snapshot. Known limitations and missing compiler primitives are tracked in the
-"Known limitations" section of `docs/BENCHMARKS.md` and `README.zh-CN.md`.
+snapshot. Step 1 passes on all seven benchmark messages; Step 2 currently
+passes on `minimal_get` and `chunked_decode_4k`, with the remaining five
+head-parsing gaps and missing compiler primitives documented in
+`docs/BENCHMARKS.md`.
 
 ## License
 
