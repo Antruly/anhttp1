@@ -65,8 +65,10 @@ REQUESTS = [
     ("obs_fold_te", 0, b"POST / HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\n\r\n", ("E", 6)),
     ("te_colon_next_line", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding\r\n : chunked\r\n\r\n", ("E", 6)),
     ("te_folded_value", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chu\r\n nked\r\n\r\n", ("E", 6)),
-    ("lookalike_te", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer_Encoding: chunked\r\nContent-Length: 1\r\n\r\nx", ("E", 10)),
-    ("lookalike_cl", 0, b"POST / HTTP/1.1\r\nHost: a\r\nContent_Length: 1\r\n\r\nx", ("E", 9)),
+    # Underscore lookalikes are ordinary header fields (they are not
+    # Content-Length / Transfer-Encoding), matching llhttp.
+    ("lookalike_te", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer_Encoding: chunked\r\nContent-Length: 1\r\n\r\nx", ("C", 75, 1, 1, 3)),
+    ("lookalike_cl", 0, b"POST / HTTP/1.1\r\nHost: a\r\nContent_Length: 1\r\n\r\nx", ("C", 47, 0, 0, 2)),
     ("other_underscore", 0, b"POST / HTTP/1.1\r\nHost: a\r\nX_Y: 1\r\n\r\n", ("C", 36, 0, 0, 2)),
     ("te_http10", 0, b"POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", ("E", 12)),
     ("te_gzip_req", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\n\r\n", ("E", 10)),
@@ -75,7 +77,9 @@ REQUESTS = [
     ("te_chunked_upper", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: CHUNKED\r\n\r\n", ("C", 56, 2, 0, 2)),
     ("te_gzip_chunked", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", ("C", 62, 2, 0, 2)),
     ("te_empty_elements", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding:  , gzip ,, chunked , \r\n\r\n", ("C", 70, 2, 0, 2)),
-    ("te_two_lines", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n", ("E", 10)),
+    # Multiple Transfer-Encoding field lines combine as a comma list
+    # (RFC 9110 5.3 / RFC 9112 6.1); chunked is last.
+    ("te_two_lines", 0, b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n", ("C", 81, 2, 0, 3)),
     ("cl_zero", 0, b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n", ("C", 47, 1, 0, 2)),
     ("cl_42", 0, b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 42\r\n\r\n", ("C", 48, 1, 42, 2)),
     ("cl_007", 0, b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 007\r\n\r\n", ("C", 49, 1, 7, 2)),
