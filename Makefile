@@ -3,33 +3,55 @@ ANLANG_STD ?= /home/zwy/projects/anhttp1-refs/toolchain/std
 ANLANG_INCLUDE_PATH := $(ANLANG_STD)
 ANLANG_CLANG ?= $(CURDIR)/scripts/clang_o3.sh
 CC ?= clang
-CFLAGS ?= -O3 -march=native
+PICO_CFLAGS ?= -O3
+PICO_NATIVE_CFLAGS ?= -O3 -march=native
 PICO_DIR ?= /home/zwy/projects/anhttp1-refs/picohttpparser
+LLHTTP_DIR ?= /home/zwy/projects/anhttp1-refs/llhttp/gen
 CARGO ?= cargo
 export ANLANG_INCLUDE_PATH ANLANG_CLANG
 
 BUILD := build
 
-.PHONY: all build build-diff build-bench check fmt test diff-test split-test bench clean
+.PHONY: all build build-diff build-bench check fmt test diff-test split-test llhttp-oracle llhttp-diff bench clean
 
 all: build
 
 prepare:
 	@mkdir -p $(BUILD)
 
+CPU ?= native
+
 build: prepare
-	$(ANLANGC) build src/main.anl -o $(BUILD)/anhttp1
-	$(ANLANGC) build tests/logic_test.anl -o $(BUILD)/logic_test
+	$(ANLANGC) build --cpu $(CPU) src/main.anl -o $(BUILD)/anhttp1
+	$(ANLANGC) build --cpu $(CPU) tests/logic_test.anl -o $(BUILD)/logic_test
+
+build-baseline: prepare
+	$(ANLANGC) build --cpu baseline src/main.anl -o $(BUILD)/anhttp1_baseline
+	$(ANLANGC) build --cpu baseline tests/bench/bench_anhttp1.anl -o $(BUILD)/bench_anhttp1_baseline
 
 build-diff: prepare
 	CARGO_TARGET_DIR=$(CURDIR)/$(BUILD)/cargo-diff $(CARGO) build --release --offline \
 	  --manifest-path tests/diff/Cargo.toml
 
+llhttp-oracle: prepare
+	@if [ -f "$(LLHTTP_DIR)/src/llhttp.c" ]; then \
+	  $(CC) -O2 -I$(LLHTTP_DIR)/include tests/llhttp/llhttp_oracle.c \
+	    $(LLHTTP_DIR)/src/llhttp.c $(LLHTTP_DIR)/src/api.c \
+	    $(LLHTTP_DIR)/src/http.c -o $(BUILD)/llhttp_oracle; \
+	else echo "llhttp-oracle: skipped (sources not found at $(LLHTTP_DIR))"; fi
+
+llhttp-diff: build llhttp-oracle
+	@if [ -x $(BUILD)/llhttp_oracle ]; then \
+	  python3 tests/llhttp_diff.py; \
+	else echo "llhttp-diff: skipped (llhttp oracle unavailable)"; fi
+
 build-bench: prepare
-	$(CC) $(CFLAGS) -I$(PICO_DIR) tests/bench/bench_pico.c $(PICO_DIR)/picohttpparser.c -o $(BUILD)/bench_pico
+	$(CC) $(PICO_CFLAGS) -I$(PICO_DIR) tests/bench/bench_pico.c $(PICO_DIR)/picohttpparser.c -o $(BUILD)/bench_pico
+	$(CC) $(PICO_NATIVE_CFLAGS) -I$(PICO_DIR) tests/bench/bench_pico.c $(PICO_DIR)/picohttpparser.c -o $(BUILD)/bench_pico_native
 	CARGO_TARGET_DIR=$(CURDIR)/$(BUILD)/cargo-bench RUSTFLAGS="-C target-cpu=native" $(CARGO) build --release --offline \
 	  --manifest-path tests/bench/Cargo.toml
-	$(ANLANGC) build tests/bench/bench_anhttp1.anl -o $(BUILD)/bench_anhttp1
+	$(ANLANGC) build --cpu native tests/bench/bench_anhttp1.anl -o $(BUILD)/bench_anhttp1
+	$(ANLANGC) build --cpu baseline tests/bench/bench_anhttp1.anl -o $(BUILD)/bench_anhttp1_baseline
 
 check:
 	$(ANLANGC) check src/main.anl
@@ -41,10 +63,10 @@ fmt: prepare
 	  $(ANLANGC) fmt "$$f" "$(BUILD)/fmt_$$(basename $$f)" || exit 1; \
 	done
 
-test: build build-diff
+test: build build-diff llhttp-oracle
 	./tests/run_tests.sh
 
-diff-test: build-diff
+diff-test: build-diff llhttp-oracle
 	./tests/diff_test.sh
 
 split-test: build-diff
