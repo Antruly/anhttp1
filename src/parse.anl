@@ -10,7 +10,8 @@
     (only is_digit is_tchar is_target_char is_value_char is_ows lower
           scan_token scan_method scan_target scan_value scan_ows trim_ows_end ci_eq ci_eq_dash
           mask_value_bad mask_value_stop mask_colon mask_token_fast_bad
-          mask32_value_bad mask32_value_stop mask32_name_good mask32_target_bad))
+          mask32_value_bad mask32_value_stop mask32_name_good mask32_target_bad
+          mask32_non_tchar))
 
   ;; ------------------------------------------------------------------
   ;; Small grammar helpers
@@ -257,151 +258,172 @@
       (do))
     (return (const bool false)))
 
-  ;; Finishes a header line from already-extracted, p-relative masks.
-  (fn finish_header_masks
+  ;; ------------------------------------------------------------------
+  ;; Fused 32-byte header-line fast paths
+  ;; ------------------------------------------------------------------
+
+  ;; Finishes a header line whose stop byte (control or DEL) has been found.
+  ;; spm is the SP mask of the block containing the stop byte; limit is the
+  ;; minimum stop offset that may still have a trailing-space byte in that
+  ;; block (vrel for the first block, 0 for continuation blocks).
+  (fn header_finish_hit
     (inline)
-    (params (buf string) (p u64) (n u64) (good u32) (bad u32) (cm u32) (spm u32))
+    (params (buf string) (p u64) (crel u64) (vrel u64)
+            (qbase u64) (rel u64) (n u64) (spm u32) (limit u64))
     (ret one_header)
     (effects)
-    ;; The first byte outside the common tchar subset must be the first colon.
-    (if (eq cm (const u32 0))
+    (let ab (add qbase rel))
+    (let w (str.load_u32_le buf ab))
+    (if (ne (band w (const u32 65535)) (const u32 2573))
       (do (return (call fallback_header)))
       (do))
-    (let notgood (bxor good (const u32 4294967295)))
-    (let colon_rel (bit.ctz_u32 notgood))
-    (if (or (eq colon_rel (const u32 0))
-            (ge colon_rel (const u32 31)))
-      (do (return (call fallback_header)))
-      (do))
-    (if (ne (bit.ctz_u32 cm) colon_rel)
-      (do (return (call fallback_header)))
-      (do))
-    (let v0 (add colon_rel (const u32 1)))
-    (let leadsh (shr (bxor spm (const u32 4294967295)) v0))
-    (if (eq leadsh (const u32 0))
-      (do (return (call fallback_header)))
-      (do))
-    (let lead (cast wrap u64 (bit.ctz_u32 leadsh)))
-    (let voff (add (add p (cast wrap u64 v0)) lead))
-    (if (ge voff n)
-      (do (return (call fallback_header)))
-      (do))
-    (let crpos (const u64 0))
-    (if (ne bad (const u32 0))
-      (do
-        (let srel (bit.ctz_u32 bad))
-        (let ab1 (add p (cast wrap u64 srel)))
-        (if (not (call crlf_at_safe buf n ab1))
-          (do (return (call fallback_header)))
-          (do))
-        (set crpos ab1))
-      (do
-        (let n64 (select (ge n (const u64 64)) (sub n (const u64 64)) (const u64 0)))
-        (let q (add p (const u64 32)))
-        (let cont (const bool true))
-        (let hitpos (const u64 0))
-        ;; Unroll two 32-byte blocks per iteration for long header values.
-        (while (and cont (le q n64))
-          (do
-            (if (gt q (sub n (const u64 32)))
-              (do (return (call fallback_header)))
-              (do))
-            (let y0 (simd.load_str32 buf q))
-            (let m0 (call mask32_value_stop y0))
-            (if (ne m0 (const u32 0))
-              (do
-                (set cont (const bool false))
-                (let ab4 (add q (cast wrap u64 (bit.ctz_u32 m0))))
-                (if (call crlf_at_safe buf n ab4)
-                  (do (set hitpos ab4))
-                  (do)))
-              (do
-                (let q1 (add q (const u64 32)))
-                (if (gt q1 (sub n (const u64 32)))
-                  (do (return (call fallback_header)))
-                  (do))
-                (let y1 (simd.load_str32 buf q1))
-                (let m1 (call mask32_value_stop y1))
-                (if (ne m1 (const u32 0))
-                  (do
-                    (set cont (const bool false))
-                    (let ab5 (add q1 (cast wrap u64 (bit.ctz_u32 m1))))
-                    (if (call crlf_at_safe buf n ab5)
-                      (do (set hitpos ab5))
-                      (do)))
-                  (do (set q (add q (const u64 64)))))))))
-        (while (and cont (le (add q (const u64 32)) n))
-          (do
-            (if (gt q (sub n (const u64 32)))
-              (do (return (call fallback_header)))
-              (do))
-            (let xc (simd.load_str32 buf q))
-            (let mc (call mask32_value_stop xc))
-            (if (ne mc (const u32 0))
-              (do
-                (set cont (const bool false))
-                (let ab2 (add q (cast wrap u64 (bit.ctz_u32 mc))))
-                (if (call crlf_at_safe buf n ab2)
-                  (do (set hitpos ab2))
-                  (do)))
-              (do (set q (add q (const u64 32)))))))
-        (if (and cont (lt q n))
-          (do
-            (let off2 (sub n (const u64 32)))
-            (let xt (simd.load_str32 buf off2))
-            (let sh2 (cast wrap u32 (sub q off2)))
-            (let mt (shr (call mask32_value_stop xt) sh2))
-            (if (ne mt (const u32 0))
-              (do
-                (let ab3 (add q (cast wrap u64 (bit.ctz_u32 mt))))
-                (if (call crlf_at_safe buf n ab3)
-                  (do (set hitpos ab3) (set cont (const bool false)))
-                  (do)))
-              (do)))
-          (do))
-        (if (or cont (eq hitpos (const u64 0)))
-          (do (return (call fallback_header)))
-          (do))
-        (set crpos hitpos)))
-    ;; Trailing OWS falls back (tabs are already captured by the stop mask).
-    (if (eq (str.byte_at buf (sub crpos (const u64 1))) (const u8 32))
+    (if (and (gt rel limit)
+             (ne (band (shr spm (cast wrap u32 (sub rel (const u64 1)))) (const u32 1)) (const u32 0)))
       (do (return (call fallback_header)))
       (do))
     (return (make one_header
               (field kind (const i64 1))
-              (field next (add crpos (const u64 2)))
+              (field next (add ab (const u64 2)))
               (field noff p)
-              (field nlen (cast wrap u64 colon_rel))
-              (field voff voff)
-              (field vlen (sub crpos voff)))))
+              (field nlen crel)
+              (field voff (add p vrel))
+              (field vlen (sub ab (add p vrel))))))
 
-  ;; Fused 32-byte header-line fast path.  Returns kind=1 on a verified
-  ;; complete line, or kind=3 so parse_headers_block falls back to
-  ;; parse_one_header (partial, invalid, leading/trailing OWS, odd tchars).
-  (fn parse_header_fast32
+  ;; Full-block header fast path: p + 32 <= n.  Every header decision comes
+  ;; from masks over the same 32-byte block: a nibble-table tchar test finds
+  ;; the first non-tchar (the colon), equality masks find ':' / SP, and the
+  ;; control/DEL stop mask finds the value end.  Long values continue in
+  ;; 32-byte blocks (two at a time) and reuse the last 32 bytes of the message
+  ;; with a shifted mask for the tail.  Unusual shapes return kind=3.
+  (fn fast_header_full
     (inline)
-    (params (buf string) (p u64) (n u64))
+    (params (buf string) (p u64) (n u64) (tbl_lo u8x32) (tbl_hi u8x32))
     (ret one_header)
     (effects)
-    (if (le p (sub n (const u64 32)))
+    (let x (simd.load_str32_unchecked buf p))
+    (let bad (call mask32_non_tchar x tbl_lo tbl_hi))
+    (let crel (cast wrap u64 (bit.ctz_u32 bad)))
+    (if (or (eq crel (const u64 0)) (ge crel (const u64 30)))
+      (do (return (call fallback_header)))
+      (do))
+    (let cm (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 58)))))
+    (if (eq (band (shr cm (cast wrap u32 crel)) (const u32 1)) (const u32 0))
+      (do (return (call fallback_header)))
+      (do))
+    (let spm (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 32)))))
+    (let vrel0 (add crel (const u64 1)))
+    (let vrel vrel0)
+    (if (ne (band (shr spm (cast wrap u32 vrel0)) (const u32 1)) (const u32 0))
       (do
-        (let x (simd.load_str32 buf p))
-        (let cm (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 58)))))
-        (let spm (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 32)))))
-        (return (call finish_header_masks buf p n
-                        (call mask32_name_good x)
-                        (call mask32_value_stop x)
-                        cm spm)))
+        (set vrel (add vrel0 (const u64 1)))
+        (if (ne (band (shr spm (cast wrap u32 vrel)) (const u32 1)) (const u32 0))
+          (do (return (call fallback_header)))
+          (do)))
+      (do))
+    (let stopm (call mask32_value_stop x))
+    (let sm0 (shr stopm (cast wrap u32 vrel)))
+    (if (ne sm0 (const u32 0))
+      (do
+        (let rela (add vrel (cast wrap u64 (bit.ctz_u32 sm0))))
+        (return (call header_finish_hit buf p crel vrel p rela n spm vrel)))
+      (do))
+    (let q (add p (const u64 32)))
+    (let scanning (const bool true))
+    (while (and scanning (le (add q (const u64 64)) n))
+      (do
+        (let y0 (simd.load_str32_unchecked buf q))
+        (let m0 (call mask32_value_stop y0))
+        (let y1 (simd.load_str32_unchecked buf (add q (const u64 32))))
+        (let m1 (call mask32_value_stop y1))
+        (if (ne (bor m0 m1) (const u32 0))
+          (do
+            (if (ne m0 (const u32 0))
+              (do
+                (let rel0 (cast wrap u64 (bit.ctz_u32 m0)))
+                (if (eq rel0 (const u64 0))
+                  (do (return (call fallback_header)))
+                  (do))
+                (let spmh (simd.movemask (simd.eq y0 (simd.splat_u8_32 (const u32 32)))))
+                (return (call header_finish_hit buf p crel vrel q rel0 n spmh (const u64 0))))
+              (do
+                (let rel1 (cast wrap u64 (bit.ctz_u32 m1)))
+                (if (eq rel1 (const u64 0))
+                  (do (return (call fallback_header)))
+                  (do))
+                (let spmh1 (simd.movemask (simd.eq y1 (simd.splat_u8_32 (const u32 32)))))
+                (return (call header_finish_hit buf p crel vrel (add q (const u64 32)) rel1 n spmh1 (const u64 0))))))
+          (do (set q (add q (const u64 64)))))))
+    (if (le (add q (const u64 32)) n)
+      (do
+        (let y2 (simd.load_str32_unchecked buf q))
+        (let m2 (call mask32_value_stop y2))
+        (if (ne m2 (const u32 0))
+          (do
+            (let rel2 (cast wrap u64 (bit.ctz_u32 m2)))
+            (if (eq rel2 (const u64 0))
+              (do (return (call fallback_header)))
+              (do))
+            (let spmh2 (simd.movemask (simd.eq y2 (simd.splat_u8_32 (const u32 32)))))
+            (return (call header_finish_hit buf p crel vrel q rel2 n spmh2 (const u64 0))))
+          (do (set q (add q (const u64 32))))))
+      (do))
+    (if (and scanning (lt q n))
       (do
         (let off (sub n (const u64 32)))
-        (let sh (cast wrap u32 (sub p off)))
-        (let xt (simd.load_str32 buf off))
-        (let cmt (shr (simd.movemask (simd.eq xt (simd.splat_u8_32 (const u32 58)))) sh))
-        (let spmt (shr (simd.movemask (simd.eq xt (simd.splat_u8_32 (const u32 32)))) sh))
-        (return (call finish_header_masks buf p n
-                        (shr (call mask32_name_good xt) sh)
-                        (shr (call mask32_value_stop xt) sh)
-                        cmt spmt)))))
+        (let sh (cast wrap u32 (sub q off)))
+        (let yt (simd.load_str32_unchecked buf off))
+        (let mt (shr (call mask32_value_stop yt) sh))
+        (if (ne mt (const u32 0))
+          (do
+            (let rel3 (cast wrap u64 (bit.ctz_u32 mt)))
+            (if (eq rel3 (const u64 0))
+              (do (return (call fallback_header)))
+              (do))
+            (let spmh3 (shr (simd.movemask (simd.eq yt (simd.splat_u8_32 (const u32 32)))) sh))
+            (return (call header_finish_hit buf p crel vrel q rel3 n spmh3 (const u64 0))))
+          (do)))
+      (do))
+    (return (call fallback_header)))
+
+  ;; Tail-window variant used when fewer than 32 bytes remain past p.  The
+  ;; window starts at off = n - 32 (n >= 32) and all masks are shifted right by
+  ;; p - off so bit i refers to p + i.
+  (fn fast_header_tail
+    (inline)
+    (params (buf string) (p u64) (n u64) (off u64) (sh0 u32)
+            (tbl_lo u8x32) (tbl_hi u8x32))
+    (ret one_header)
+    (effects)
+    (let x (simd.load_str32_unchecked buf off))
+    (let bad (shr (call mask32_non_tchar x tbl_lo tbl_hi) sh0))
+    (let crel (cast wrap u64 (bit.ctz_u32 bad)))
+    (if (or (eq crel (const u64 0)) (ge crel (const u64 30)))
+      (do (return (call fallback_header)))
+      (do))
+    (let cm (shr (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 58)))) sh0))
+    (if (eq (band (shr cm (cast wrap u32 crel)) (const u32 1)) (const u32 0))
+      (do (return (call fallback_header)))
+      (do))
+    (let spm (shr (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 32)))) sh0))
+    (let vrel0 (add crel (const u64 1)))
+    (let vrel vrel0)
+    (if (ne (band (shr spm (cast wrap u32 vrel0)) (const u32 1)) (const u32 0))
+      (do
+        (set vrel (add vrel0 (const u64 1)))
+        (if (ne (band (shr spm (cast wrap u32 vrel)) (const u32 1)) (const u32 0))
+          (do (return (call fallback_header)))
+          (do)))
+      (do))
+    (if (ge (add p vrel) n)
+      (do (return (call fallback_header)))
+      (do))
+    (let shb (cast wrap u32 (add (cast wrap u64 sh0) vrel)))
+    (let sm (shr (call mask32_value_stop x) shb))
+    (if (eq sm (const u32 0))
+      (do (return (call fallback_header)))
+      (do))
+    (let rel (add vrel (cast wrap u64 (bit.ctz_u32 sm))))
+    (return (call header_finish_hit buf p crel vrel p rel n spm vrel)))
 
   (type struct header_block
     (field kind i64)   ;; 0 partial, 1 done, 2 invalid
@@ -559,15 +581,13 @@
     (let n (str.len buf))
     (let p pos)
     (let cnt (const u64 0))
-    (let done (const bool false))
-    (let endp (const u64 0))
     (let ferr (const i64 0))
     (let cl_present (const bool false))
     (let cl_val (const u64 0))
     (let te_present (const bool false))
     (let te_chunked (const bool false))
     (let hosts (const u64 0))
-    (while (not done)
+    (while (const bool true)
       (do
         (if (ge p n)
           (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
@@ -582,8 +602,7 @@
             (if (eq cr0 (const i64 0))
               (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
-            (set endp (add p (const u64 2)))
-            (set done (const bool true)))
+            (return (call make_header_block (const i64 1) (add p (const u64 2)) cnt ferr cl_present cl_val te_present te_chunked hosts)))
           (do
             (if (eq cnt max_headers)
               (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
@@ -615,33 +634,28 @@
             (drop fo)
             (set cnt (add cnt (const u64 1)))
             (set p nextp)))))
-    (return (call make_header_block (const i64 1) endp cnt ferr cl_present cl_val te_present te_chunked hosts)))
+    (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
 
-  ;; Parses the field-line block and folds the framing-relevant fields
-  ;; (Content-Length, Transfer-Encoding, Host) in the same pass.  The common
-  ;; header shape is handled from one 32-byte block: colon, common tchar name
-  ;; subset, leading spaces and the value stop (CR/LF) are all extracted from
-  ;; the same vector; unusual shapes (tabs, other tchars, trailing OWS) fall
-  ;; back to parse_one_header.
-  (fn parse_headers_block
-    (params (buf string) (pos u64) (max_headers u64) (hdrs i64))
+  ;; Tail parser for the last <32 bytes of the buffer.  It shares the tail
+  ;; fast path and falls back to parse_one_header for unusual lines.
+  (fn parse_headers_tail
+    (params (buf string) (p0 u64) (n u64) (max_headers u64) (hdrs i64)
+            (cnt0 u64) (ferr0 i64) (clp0 bool) (clv0 u64)
+            (tep0 bool) (tec0 bool) (hosts0 u64))
     (ret header_block)
     (effects alloc)
-    (let n (str.len buf))
-    (let p pos)
-    (let cnt (const u64 0))
-    (let done (const bool false))
-    (let endp (const u64 0))
-    (let ferr (const i64 0))
-    (let cl_present (const bool false))
-    (let cl_val (const u64 0))
-    (let te_present (const bool false))
-    (let te_chunked (const bool false))
-    (let hosts (const u64 0))
-    (if (lt n (const u64 32))
-      (do (return (call parse_headers_block_small buf pos max_headers hdrs)))
-      (do))
-    (while (not done)
+    (let p p0)
+    (let cnt cnt0)
+    (let ferr ferr0)
+    (let cl_present clp0)
+    (let cl_val clv0)
+    (let te_present tep0)
+    (let te_chunked tec0)
+    (let hosts hosts0)
+    (let off (sub n (const u64 32)))
+    (let tbl_lo (simd.load_str32_unchecked ":???????>>=\u{15}4\u{15}=\u{1c}:???????>>=\u{15}4\u{15}=\u{1c}" (const u64 0)))
+    (let tbl_hi (simd.load_str32_unchecked "@@\u{1}\u{2}\u{4}\u{8}\u{10} @@@@@@@@@@\u{1}\u{2}\u{4}\u{8}\u{10} @@@@@@@@" (const u64 0)))
+    (while (const bool true)
       (do
         (if (ge p n)
           (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
@@ -656,15 +670,148 @@
             (if (eq cr0 (const i64 0))
               (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
-            (set endp (add p (const u64 2)))
-            (set done (const bool true)))
+            (return (call make_header_block (const i64 1) (add p (const u64 2)) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+          (do
+            (if (eq cnt max_headers)
+              (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+              (do))
+            (let sh (cast wrap u32 (sub p off)))
+            (let fh (call fast_header_tail buf p n off sh tbl_lo tbl_hi))
+            (let fk (get fh kind))
+            (let nextp (const u64 0))
+            (let hno (const u64 0))
+            (let hnl (const u64 0))
+            (let hvo (const u64 0))
+            (let hvl (const u64 0))
+            (if (eq fk (const i64 1))
+              (do
+                (set nextp (get fh next))
+                (set hno (get fh noff))
+                (set hnl (get fh nlen))
+                (set hvo (get fh voff))
+                (set hvl (get fh vlen)))
+              (do
+                (let oh (call parse_one_header buf p))
+                (let hk (get oh kind))
+                (if (ne hk (const i64 1))
+                  (do
+                    (drop fh)
+                    (drop oh)
+                    (return (call make_header_block hk (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+                  (do))
+                (set nextp (get oh next))
+                (set hno (get oh noff))
+                (set hnl (get oh nlen))
+                (set hvo (get oh voff))
+                (set hvl (get oh vlen))
+                (drop oh)))
+            (drop fh)
+            (let app_ok (vec.append_u32_4 hdrs
+              (cast wrap u32 hno)
+              (cast wrap u32 hnl)
+              (cast wrap u32 hvo)
+              (cast wrap u32 hvl)))
+            (drop app_ok)
+            (if (eq ferr (const i64 0))
+              (do
+                (if (eq hnl (const u64 14))
+                  (do
+                    (if (call name_is_content_length buf hno)
+                      (do
+                        (let cv (call parse_cl_value buf hvo hvl))
+                        (if (eq cv (const u64 18446744073709551615))
+                          (do (set ferr (const i64 9)))
+                          (do
+                            (if (and cl_present (ne cl_val cv))
+                              (do (set ferr (const i64 9)))
+                              (do
+                                (set cl_present (const bool true))
+                                (set cl_val cv))))))
+                      (do)))
+                  (do))
+                (if (eq hnl (const u64 17))
+                  (do
+                    (if (call name_is_transfer_encoding buf hno)
+                      (do
+                        (let tr (const u64 0))
+                        (if (and (eq hvl (const u64 7)) (call value_is_chunked buf hvo))
+                          (do (set tr (const u64 2)))
+                          (do (set tr (call parse_te_list (str.slice buf hvo hvl)))))
+                        (if (eq tr (const u64 0))
+                          (do (set ferr (const i64 10)))
+                          (do
+                            (if te_chunked
+                              (do
+                                (if (ne tr (const u64 3))
+                                  (do (set ferr (const i64 10)))
+                                  (do)))
+                              (do
+                                (set te_present (const bool true))
+                                (set te_chunked (eq tr (const u64 2))))))))
+                      (do)))
+                  (do))
+                (if (eq hnl (const u64 4))
+                  (do
+                    (let w (bor (str.load_u32_le buf hno) (const u32 538976288)))
+                    (if (eq w (const u32 1953722216))
+                      (do
+                        (if (lt hosts (const u64 2))
+                          (do (set hosts (add hosts (const u64 1))))
+                          (do)))
+                      (do)))
+                  (do)))
+              (do))
+            (set cnt (add cnt (const u64 1)))
+            (set p nextp)))))
+    (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+
+  ;; Parses the field-line block and folds the framing-relevant fields
+  ;; (Content-Length, Transfer-Encoding, Host) in the same pass.  The common
+  ;; header shape is handled from one 32-byte block: colon, tchar name, single
+  ;; leading SP and the value stop are all extracted from the same vector.
+  (fn parse_headers_block
+    (params (buf string) (pos u64) (max_headers u64) (hdrs i64))
+    (ret header_block)
+    (effects alloc)
+    (let n (str.len buf))
+    (let p pos)
+    (let cnt (const u64 0))
+    (let ferr (const i64 0))
+    (let cl_present (const bool false))
+    (let cl_val (const u64 0))
+    (let te_present (const bool false))
+    (let te_chunked (const bool false))
+    (let hosts (const u64 0))
+    (if (lt n (const u64 32))
+      (do (return (call parse_headers_block_small buf pos max_headers hdrs)))
+      (do))
+    (let limit (sub n (const u64 32)))
+    (let tbl_lo (simd.load_str32_unchecked ":???????>>=\u{15}4\u{15}=\u{1c}:???????>>=\u{15}4\u{15}=\u{1c}" (const u64 0)))
+    (let tbl_hi (simd.load_str32_unchecked "@@\u{1}\u{2}\u{4}\u{8}\u{10} @@@@@@@@@@\u{1}\u{2}\u{4}\u{8}\u{10} @@@@@@@@" (const u64 0)))
+    (while (const bool true)
+      (do
+        (if (gt p limit)
+          (do
+            (return (call parse_headers_tail buf p n max_headers hdrs
+                      cnt ferr cl_present cl_val te_present te_chunked hosts)))
+          (do))
+        (let first (str.byte_at buf p))
+        (if (eq first (const u8 13))
+          (do
+            (let cr0 (call crlf_at buf p))
+            (if (eq cr0 (const i64 1))
+              (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+              (do))
+            (if (eq cr0 (const i64 0))
+              (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+              (do))
+            (return (call make_header_block (const i64 1) (add p (const u64 2)) cnt ferr cl_present cl_val te_present te_chunked hosts)))
           (do
             (if (eq cnt max_headers)
               (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
 
-            ;; ---- fused 32-byte fast path --------------------------------
-            (let fh (call parse_header_fast32 buf p n))
+            (let fh (call fast_header_full buf p n tbl_lo tbl_hi))
             (let fk (get fh kind))
             (let nextp (const u64 0))
             (let hno (const u64 0))
@@ -752,7 +899,7 @@
               (do))
             (set cnt (add cnt (const u64 1)))
             (set p nextp)))))
-    (return (call make_header_block (const i64 1) endp cnt ferr cl_present cl_val te_present te_chunked hosts)))
+    (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
 
   (fn parse_cl_value
     (params (buf string) (off u64) (len u64))

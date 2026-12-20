@@ -178,6 +178,21 @@
     (let dash (simd.eq x (simd.splat_u8_32 (const u32 45))))
     (return (simd.movemask (simd.or alpha (simd.or digit dash)))))
 
+  ;; Field-name classification via a two-level nibble table (u8x32, both
+  ;; 16-byte lanes hold the same table).  Uses the shuffle mask trick: pshufb
+  ;; only reads the low nibble and zeroes lanes whose mask byte has bit 7 set,
+  ;; so bytes >= 0x80 produce a zero low-table value (non-tchar).  Returns a
+  ;; mask with one bit set for every byte that is NOT an RFC 9110 tchar.
+  (fn mask32_non_tchar
+    (inline)
+    (params (x u8x32) (tbl_lo u8x32) (tbl_hi u8x32))
+    (ret u32)
+    (effects)
+    (let lo (simd.shuffle_u8 tbl_lo x))
+    (let hi (simd.shuffle_u8 tbl_hi (simd.shr_u8 x (const u32 4))))
+    (let t (simd.and lo hi))
+    (return (simd.movemask (simd.eq t (simd.splat_u8_32 (const u32 0))))))
+
   ;; Request-target bytes are visible ASCII 0x21..0x7E; everything else
   ;; (including SP, CTL, DEL and obs-text >= 0x80) is flagged.
   (fn mask32_target_bad
