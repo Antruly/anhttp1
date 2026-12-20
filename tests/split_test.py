@@ -56,6 +56,9 @@ def fields(line):
 
 
 def main():
+    if not os.path.exists(RUST):
+        print("split_test: skipped (verilith-diff unavailable)")
+        return 0
     # 1. every proper prefix of the main request is Partial
     reqm = RS
     respm = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX: y\r\n\r\n"

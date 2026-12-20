@@ -35,6 +35,9 @@ def run(tool, data):
 
 
 def main():
+    if not os.path.exists(RUST):
+        print("diff_test: skipped (verilith-diff unavailable)")
+        return 0
     recs = corpus.all_records()
     data = corpus.pack(recs)
     a = run(ANL, data)
