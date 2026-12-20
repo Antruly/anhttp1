@@ -750,4 +750,183 @@
       (do
         (call store_decoder_state dec st n)
         (return (call make_chunked_result (const i64 0) dst (const u64 0))))))
+  ;; Fast size-line recognizer for standard decimal chunk sizes of 1..3
+  ;; digits followed by CRLF.  Returns (size << 8) | header_len, or 0 when the
+  ;; line uses another shape (hex letters, extensions, OWS, >3 digits, partial).
+  (fn try_size_word
+    (inline)
+    (params (w u64))
+    (ret u64)
+    (effects)
+    ;; 3 digits + CRLF
+    (let t3 (bxor w (const u64 43170934832)))
+    (if (eq (band t3 (const u64 1099510640880)) (const u64 0))
+      (do
+        (let d3 (band t3 (const u64 986895)))
+        (if (eq (band (add d3 (const u64 394758)) (const u64 1052688)) (const u64 0))
+          (do
+            (let v3 (bor (shl (band d3 (const u64 15)) (const u64 8))
+                         (bor (band (shr d3 (const u64 4)) (const u64 240))
+                              (shr d3 (const u64 16)))))
+            (return (bor (shl v3 (const u64 8)) (const u64 5))))
+          (do)))
+      (do))
+    ;; 1 digit + CRLF (also handles the terminating "0\r\n")
+    (let t1 (bxor w (const u64 658736)))
+    (if (eq (band t1 (const u64 16777200)) (const u64 0))
+      (do
+        (let d1 (band t1 (const u64 15)))
+        (if (eq (band (add d1 (const u64 6)) (const u64 16)) (const u64 0))
+          (do (return (bor (shl d1 (const u64 8)) (const u64 3))))
+          (do)))
+      (do))
+    ;; 2 digits + CRLF
+    (let t2 (bxor w (const u64 168636464)))
+    (if (eq (band t2 (const u64 4294963440)) (const u64 0))
+      (do
+        (let d2 (band t2 (const u64 3855)))
+        (if (eq (band (add d2 (const u64 1542)) (const u64 4112)) (const u64 0))
+          (do
+            (let v2 (bor (shl (band d2 (const u64 15)) (const u64 4))
+                         (band (shr d2 (const u64 8)) (const u64 15))))
+            (return (bor (shl v2 (const u64 8)) (const u64 4))))
+          (do)))
+      (do))
+    (return (const u64 0)))
+
+  (fn copy_chunk_offset
+    (inline)
+    (params (buf i64) (dst u64) (src u64) (n u64))
+    (ret bool)
+    (effects alloc)
+    (if (eq n (const u64 256))
+      (do (return (bytes.copy_within buf dst src (const u64 256))))
+      (do))
+    (return (bytes.copy_within buf dst src n)))
+
+  ;; Stateless one-shot decode from buf[in_off..in_off+len] to
+  ;; buf[out_off..].  The two regions must not overlap.  Consumes trailers like
+  ;; chunked_new; result.out is the number of decoded bytes and result.rest is
+  ;; the number of unconsumed input bytes left after the chunked body.
+  (fn chunked_decode_at
+    (doc "Decode a fresh chunked body between non-overlapping buffer regions.")
+    (params (buf i64) (in_off u64) (len u64) (out_off u64))
+    (ret chunked_result)
+    (effects alloc)
+    (let in_end (add in_off len))
+    (let src (const u64 0))
+    (let outn (const u64 0))
+    (let fast (const bool true))
+    (let done (const bool false))
+    (let consume_src (const u64 0))
+    (let lastp (const u64 1099511627775))
+    (let lastsl (const u64 0))
+    (let sw (bytes.load_u64_le buf in_off (const u64 0)))
+    (while (and fast (and (not done) (lt src len)))
+      (do
+        (let rem (sub len src))
+        (let pat5 (band sw (const u64 1099511627775)))
+        (let sl (if (lt rem (const u64 5))
+                  (const u64 0)
+                  (if (eq pat5 lastp)
+                    lastsl
+                    (call try_size_word sw))))
+        (if (eq sl (const u64 0))
+          (do (set fast (const bool false)))
+          (do
+            (if (ne pat5 lastp)
+              (do (set lastp pat5) (set lastsl sl))
+              (do))
+            (let hdr (band sl (const u64 255)))
+            (let sz (shr sl (const u64 8)))
+            (if (eq sz (const u64 0))
+              (do
+                (let view (bytes.as_string buf (add in_off src) rem))
+                (let tr (call fast_trailers_view view hdr rem))
+                (let tdone (get tr done))
+                (let tnext (get tr next))
+                (drop tr)
+                (if tdone
+                  (do
+                    (set done (const bool true))
+                    (set consume_src (add src tnext)))
+                  (do (set fast (const bool false)))))
+              (do
+                (let need (add hdr (add sz (const u64 2))))
+                (if (gt need rem)
+                  (do (set fast (const bool false)))
+                  (do
+                    (let ew (bytes.load_u64_le buf
+                               (add (add in_off src) (add hdr sz))
+                               (const u64 0)))
+                    (if (ne (band ew (const u64 65535)) (const u64 2573))
+                      (do (set fast (const bool false)))
+                      (do
+                        (let cf (call copy_chunk_offset buf (add out_off outn)
+                                   (add (add in_off src) hdr) sz))
+                        (drop cf)
+                        (set outn (add outn sz))
+                        (set src (add src need))
+                        (set sw (shr ew (const u64 16)))))))))))))
+    (if fast
+      (do
+        (if done
+          (do
+            (let rest (sub in_end (add in_off consume_src)))
+            (return (call make_chunked_result (const i64 1) outn rest)))
+          (do))
+        (return (call make_chunked_result (const i64 0) outn (const u64 0))))
+      (do))
+
+    ;; General incremental state machine from a fresh state over the offsets.
+    (let gst (const u32 0))
+    (let gn (const u64 0))
+    (let gsrc (const u64 0))
+    (let gdst (const u64 0))
+    (let gbad (const bool false))
+    (let grun (const bool true))
+    (while (and grun (lt gsrc len))
+      (do
+        (if (eq gst (const u32 21))
+          (do (set grun (const bool false)))
+          (do
+            (if (eq gst (const u32 13))
+              (do
+                (let avail (sub len gsrc))
+                (let m (select (lt gn avail) gn avail))
+                (let gok (bytes.copy_within buf (add out_off gdst)
+                            (add in_off gsrc) m))
+                (drop gok)
+                (set gsrc (add gsrc m))
+                (set gdst (add gdst m))
+                (if (eq m gn)
+                  (do (set gst (const u32 14)) (set gn (const u64 0)))
+                  (do (set gn (sub gn m)))))
+              (do
+                (let c (bytes.get_u8 buf (add in_off gsrc) (const u32 0)))
+                (let cs (call chunked_step gst gn c))
+                (let cok (get cs ok))
+                (let cst (get cs state))
+                (let cn (get cs n))
+                (drop cs)
+                (if cok
+                  (do (set gst cst) (set gn cn) (set gsrc (add gsrc (const u64 1))))
+                  (do (set gbad (const bool true)) (set grun (const bool false))))))))))
+    (if gbad
+      (do (return (call make_chunked_result (const i64 2) (const u64 0) (const u64 0))))
+      (do))
+    (let stopped (eq gst (const u32 21)))
+    (let grest (sub len gsrc))
+    (if (or (lt gsrc len) stopped)
+      (do
+        (if (gt grest (const u64 0))
+          (do
+            (let fok (bytes.copy_within buf (add out_off gdst)
+                        (add in_off gsrc) grest))
+            (drop fok))
+          (do))
+        (return (call make_chunked_result (const i64 1) gdst grest)))
+      (do
+        (return (call make_chunked_result (const i64 0) gdst (const u64 0))))))
+
 )

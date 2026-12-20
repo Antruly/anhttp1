@@ -19,7 +19,7 @@
     (only parse_request parse_request_with parse_response))
   (import "../src/chunked.anl"
     (only chunked_new chunked_keeping_trailers chunked_decode
-          chunked_free chunked_in_data))
+          chunked_decode_at chunked_free chunked_in_data))
   (import "../src/sha256.anl" (only sha256_hex))
 
   (fn parse_req_err
@@ -206,6 +206,29 @@
     (bytes.free b)
     (return (const unit)))
 
+  (fn check_chunk_at
+    (params (body string) (expect_status i64) (expect_out u64) (expect_body string))
+    (ret unit)
+    (effects alloc abort)
+    (let blen (str.len body))
+    (let b (bytes.new (add (mul blen (const u64 2)) (const u64 16))))
+    (let ap0 (bytes.append_str b body))
+    (let ap1 (bytes.append_str b body))
+    (drop ap0) (drop ap1)
+    (let r (call chunked_decode_at b blen blen (const u64 0)))
+    (let st (get r status))
+    (let outn (get r out))
+    (drop r)
+    (call assert_eq_i64 st expect_status)
+    (call assert_eq_u64 outn expect_out)
+    (if (eq st (const i64 1))
+      (do
+        (let got (bytes.slice_to_string b (const u64 0) outn))
+        (call assert_eq_string got expect_body))
+      (do))
+    (bytes.free b)
+    (return (const unit)))
+
   (fn check_chunk_errors
     (params)
     (ret unit)
@@ -220,6 +243,12 @@
     (call check_chunk "5 \r\nhello\r\n0\r\n\r\n" (const i64 2) (const u64 0) "")
     (call check_chunk "-5\r\nhello\r\n0\r\n\r\n" (const i64 2) (const u64 0) "")
     (call check_chunk "5\r\nhello\r\n0\r\nX : y\r\n\r\n" (const i64 2) (const u64 0) "")
+    (call check_chunk_at "6;ext=\"q\\\"v\"\r\nhello \r\n5\r\nworld\r\n0\r\nTrailer: x\r\n\r\nNEXT" (const i64 1) (const u64 11) "hello world")
+    (call check_chunk_at "100\r\n" (const i64 0) (const u64 0) "")
+    (call check_chunk_at "0\r\n\r\n" (const i64 1) (const u64 0) "")
+    (call check_chunk_at "5\nhello\r\n0\r\n\r\n" (const i64 2) (const u64 0) "")
+    (call check_chunk_at "5\r\nhelloXX0\r\n\r\n" (const i64 2) (const u64 0) "")
+    (call check_chunk_at "ffffffffffffffff\r\nab" (const i64 0) (const u64 2) "")
     (return (const unit)))
 
   (fn test_chunk_split
