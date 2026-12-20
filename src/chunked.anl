@@ -431,195 +431,212 @@
     (return (const unit)))
 
 
-  (type struct fast_tr
+  (type struct trailer_out
     (field done bool)
     (field next u64))
 
-  ;; Fast strict trailer scan from state TrStart.  On completion returns
-  ;; done=true with next just past the empty line; otherwise returns the
-  ;; start of the current trailer line so the general state machine can
-  ;; finish (or reject) it.
-  (fn fast_trailers
-    (params (buf i64) (src u64) (len u64))
-    (ret fast_tr)
-    (effects alloc)
-    (let s src)
-    (let lstart src)
-    (let cont (const bool true))
-    (while cont
-      (do
-        (if (ge s len)
-          (do (set cont (const bool false)))
-          (do
-            (let tf (vec.get_u32 buf s (const u32 0)))
-            (if (eq tf (const u32 13))
-              (do
-                (if (ge (add s (const u64 1)) len)
-                  (do (set lstart s) (set cont (const bool false)))
-                  (do
-                    (if (ne (vec.get_u32 buf (add s (const u64 1)) (const u32 0)) (const u32 10))
-                      (do (set lstart s) (set cont (const bool false)))
-                      (do
-                        (set s (add s (const u64 2)))
-                        (return (make fast_tr (field done (const bool true)) (field next s))))))))
-              (do
-                (set lstart s)
-                (if (not (call is_tchar_u32 tf))
-                  (do (set cont (const bool false)))
-                  (do
-                    (set s (add s (const u64 1)))
-                    (let ncont (const bool true))
-                    (while (and ncont (lt s len))
-                      (do
-                        (let nc (vec.get_u32 buf s (const u32 0)))
-                        (if (call is_tchar_u32 nc)
-                          (do (set s (add s (const u64 1))))
-                          (do (set ncont (const bool false))))))
-                    (if (ge s len)
-                      (do (set cont (const bool false)))
-                      (do
-                        (if (ne (vec.get_u32 buf s (const u32 0)) (const u32 58))
-                          (do (set cont (const bool false)))
-                          (do
-                            (set s (add s (const u64 1)))
-                            (let vcont (const bool true))
-                            (while (and vcont (lt s len))
-                              (do
-                                (let vc (vec.get_u32 buf s (const u32 0)))
-                                (if (call is_value_char_u32 vc)
-                                  (do (set s (add s (const u64 1))))
-                                  (do (set vcont (const bool false))))))
-                            (if (ge s len)
-                              (do (set cont (const bool false)))
-                              (do
-                                (if (ne (vec.get_u32 buf s (const u32 0)) (const u32 13))
-                                  (do (set cont (const bool false)))
-                                  (do
-                                    (if (or (ge (add s (const u64 1)) len)
-                                            (ne (vec.get_u32 buf (add s (const u64 1)) (const u32 0)) (const u32 10)))
-                                      (do (set cont (const bool false)))
-                                      (do (set s (add s (const u64 2)))))))))))))))))))))
-    (return (make fast_tr (field done (const bool false)) (field next lstart))))
-
-  (type struct fast_cr
-    (field kind i64)
-    (field src u64)
-    (field dst u64)
-    (field st u32)
-    (field n u64))
-
-  (fn make_fast_cr
+  ;; Fast subset of tchar for trailer field names (letters, digits, '-');
+  ;; other valid tchars fall back to the general state machine.
+  (fn is_common_tchar
     (inline)
-    (params (k i64) (s u64) (d u64) (stv u32) (nv u64))
-    (ret fast_cr)
+    (params (c u8))
+    (ret bool)
     (effects)
-    (return (make fast_cr
-              (field kind k) (field src s) (field dst d)
-              (field st stv) (field n nv))))
+    (if (eq c (const u8 45)) (do (return (const bool true))) (do))
+    (if (and (ge c (const u8 48)) (le c (const u8 57)))
+      (do (return (const bool true)))
+      (do))
+    (let l (bor c (const u8 32)))
+    (return (and (ge l (const u8 97)) (le l (const u8 122)))))
 
-  (fn copy_within_vec
+  ;; Validate one trailer line from a 16-byte SIMD view; returns the advance
+  ;; past CRLF or 0 when the line is too long, incomplete, or uses unusual
+  ;; characters (the caller then tries the scalar path / general parser).
+  (fn try_trailer_line
     (inline)
-    (params (buf i64) (src u64) (dst u64) (m u64))
-    (ret unit)
+    (params (view string) (p u64) (vlen u64))
+    (ret u64)
     (effects alloc)
-    (if (eq dst src)
-      (do (return (const unit)))
+    (if (gt (add p (const u64 16)) vlen)
+      (do (return (const u64 0)))
       (do))
-    (let ok (vec.copy_within_u32 buf dst src m))
-    (drop ok)
-    (return (const unit)))
+    (let x (simd.load_str16_unchecked view p))
+    (let cm (simd.movemask (simd.eq x (simd.splat_u8 (const u32 58)))))
+    (if (eq cm (const u32 0))
+      (do (return (const u64 0)))
+      (do))
+    (let c (cast wrap u64 (bit.ctz_u32 cm)))
+    (let crm (simd.movemask (simd.eq x (simd.splat_u8 (const u32 13)))))
+    (if (eq crm (const u32 0))
+      (do (return (const u64 0)))
+      (do))
+    (let pos (cast wrap u64 (bit.ctz_u32 crm)))
+    (if (or (eq c (const u64 0)) (or (ge c pos) (gt pos (const u64 14))))
+      (do (return (const u64 0)))
+      (do))
+    (let lfm (simd.movemask (simd.eq x (simd.splat_u8 (const u32 10)))))
+    (if (eq (band (shr lfm (cast wrap u32 (add pos (const u64 1)))) (const u32 1)) (const u32 0))
+      (do (return (const u64 0)))
+      (do))
+    (let y (simd.or x (simd.splat_u8 (const u32 32))))
+    (let alpha (simd.and (simd.gt y (simd.splat_u8 (const u32 96)))
+                         (simd.lt y (simd.splat_u8 (const u32 123)))))
+    (let digit (simd.and (simd.gt x (simd.splat_u8 (const u32 47)))
+                         (simd.lt x (simd.splat_u8 (const u32 58)))))
+    (let dash (simd.eq x (simd.splat_u8 (const u32 45))))
+    (let ng (simd.movemask (simd.or alpha (simd.or digit dash))))
+    (let nmask (sub (shl (const u32 1) (cast wrap u32 c)) (const u32 1)))
+    (if (ne (band ng nmask) nmask)
+      (do (return (const u64 0)))
+      (do))
+    (let vg (simd.or (simd.eq x (simd.splat_u8 (const u32 9)))
+                     (simd.and (simd.gt x (simd.splat_u8 (const u32 31)))
+                               (simd.not (simd.eq x (simd.splat_u8 (const u32 127)))))))
+    (let vm (simd.movemask vg))
+    (let vstart (add c (const u64 1)))
+    (let vlo (sub (shl (const u32 1) (cast wrap u32 vstart)) (const u32 1)))
+    (let vhi (sub (shl (const u32 1) (cast wrap u32 pos)) (const u32 1)))
+    (let vmask (band vhi (bxor vlo (const u32 4294967295))))
+    (if (ne (band vm vmask) vmask)
+      (do (return (const u64 0)))
+      (do))
+    (return (add pos (const u64 2))))
 
-  ;; One standard chunk step from a fresh chunk boundary.  kind=0 means
-  ;; another fast chunk may follow; kind=1 hands the updated positions and
-  ;; decoder state to the general byte-wise state machine.
-  (fn fast_try_chunk
-    (params (buf i64) (src u64) (len u64) (dst u64) (keep bool))
-    (ret fast_cr)
+  ;; Validate a standard trailer section starting at view offset t0.  Returns
+  ;; done=true with next just past the terminating empty line; any unusual or
+  ;; partial input returns done=false so the general state machine handles it.
+  (fn fast_trailers_view
+    (params (view string) (t0 u64) (vlen u64))
+    (ret trailer_out)
     (effects alloc)
-    (let pos src)
-    (let sz (const u64 0))
-    (let hexok (const bool true))
-    (let contdig (const bool true))
-    (let stopc (const u32 0))
-    (let havec (const bool false))
-    (while (and contdig (and hexok (lt pos len)))
+    (let p t0)
+    (while (lt p vlen)
       (do
-        (let hc (vec.get_u32 buf pos (const u32 0)))
-        (let hd (cast wrap u32 (sub hc (const u32 48))))
-        (let hl (cast wrap u32 (sub (bor hc (const u32 32)) (const u32 97))))
-        (let isd (lt hd (const u32 10)))
-        (if (or isd (lt hl (const u32 6)))
+        (let c (str.byte_at view p))
+        (if (eq c (const u8 13))
           (do
-            (let hv (select isd hd (add hl (const u32 10))))
-            (if (gt sz (const u64 1152921504606846975))
-              (do (set hexok (const bool false)))
-              (do (set sz (add (mul sz (const u64 16)) (cast wrap u64 hv)))))
-            (set pos (add pos (const u64 1))))
+            (if (and (lt (add p (const u64 1)) vlen)
+                     (eq (str.byte_at view (add p (const u64 1))) (const u8 10)))
+              (do (return (make trailer_out (field done (const bool true))
+                               (field next (add p (const u64 2))))))
+              (do (return (make trailer_out (field done (const bool false)) (field next p))))))
+          (do))
+        (let adv (call try_trailer_line view p vlen))
+        (if (ne adv (const u64 0))
+          (do (set p (add p adv)))
           (do
-            (set stopc hc)
-            (set havec (const bool true))
-            (set contdig (const bool false))))))
-    (if (not hexok)
-      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
-      (do))
-    (if (not havec)
-      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
-      (do))
-    (if (not (gt pos src))
-      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
-      (do))
-    (if (ne stopc (const u32 13))
-      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
-      (do))
-    (if (ge (add pos (const u64 1)) len)
-      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
-      (do))
-    (if (ne (vec.get_u32 buf (add pos (const u64 1)) (const u32 0)) (const u32 10))
-      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
-      (do))
-    (let dstart (add pos (const u64 2)))
-    (if (eq sz (const u64 0))
-      (do
-        (if keep
-          (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 16) (const u64 0))))
-          (do))
-        (let tr (call fast_trailers buf dstart len))
-        (let tdone (get tr done))
-        (let tnext (get tr next))
-        (drop tr)
-        (if tdone
-          (do (return (call make_fast_cr (const i64 1) tnext dst (const u32 21) (const u64 0))))
-          (do (return (call make_fast_cr (const i64 1) tnext dst (const u32 16) (const u64 0))))))
-      (do))
-    (let avail (sub len dstart))
-    (if (gt sz avail)
-      (do
-        (if (gt avail (const u64 0))
-          (do (call copy_within_vec buf dstart dst avail))
-          (do))
-        (let rem (sub sz avail))
-        (return (call make_fast_cr (const i64 1) len (add dst avail) (const u32 13) rem)))
-      (do))
-    (let dpos (add dstart sz))
-    (if (ge dpos len)
-      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
-      (do))
-    (if (ne (vec.get_u32 buf dpos (const u32 0)) (const u32 13))
-      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
-      (do))
-    (if (ge (add dpos (const u64 1)) len)
-      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
-      (do))
-    (if (ne (vec.get_u32 buf (add dpos (const u64 1)) (const u32 0)) (const u32 10))
-      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
-      (do))
-    (call copy_within_vec buf dstart dst sz)
-    (return (call make_fast_cr (const i64 0) (add dpos (const u64 2)) (add dst sz) (const u32 0) (const u64 0))))
+            (if (not (call is_common_tchar c))
+              (do (return (make trailer_out (field done (const bool false)) (field next p))))
+              (do))
+            (set p (add p (const u64 1)))
+            (while (and (lt p vlen) (call is_common_tchar (str.byte_at view p)))
+              (do (set p (add p (const u64 1)))))
+            (if (or (ge p vlen)
+                    (ne (str.byte_at view p) (const u8 58)))
+              (do (return (make trailer_out (field done (const bool false)) (field next p))))
+              (do))
+            (set p (add p (const u64 1)))
+            (while (and (lt p vlen) (call is_value_char (str.byte_at view p)))
+              (do (set p (add p (const u64 1)))))
+            (if (or (ge p vlen)
+                    (ne (str.byte_at view p) (const u8 13)))
+              (do (return (make trailer_out (field done (const bool false)) (field next p))))
+              (do))
+            (if (or (ge (add p (const u64 1)) vlen)
+                    (ne (str.byte_at view (add p (const u64 1))) (const u8 10)))
+              (do (return (make trailer_out (field done (const bool false)) (field next p))))
+              (do))
+            (set p (add p (const u64 2)))))))
+    (return (make trailer_out (field done (const bool false)) (field next p))))
 
-  ;; Decodes the first `len` u32 byte elements of `buf` in place.  Body bytes
-  ;; move to the front; on Done the trailing unconsumed bytes follow them.
+  (type struct size_line
+    (field size u64)
+    (field hdrlen u64))
+
+  ;; Parse a decimal-digit-only chunk size line using a 16-byte SIMD load.
+  ;; Returns (size << 8) | hdrlen, or 0 when the line is absent, too long,
+  ;; contains a non-digit (including hex letters), or has a bad terminator.
+  (fn parse_size_word
+    (params (view string) (off u64))
+    (ret size_line)
+    (effects alloc)
+    (let vlen (str.len view))
+    (if (gt (add off (const u64 16)) vlen)
+      (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+      (do))
+    (let x (simd.load_str16_unchecked view off))
+    (let cr (simd.movemask (simd.eq x (simd.splat_u8 (const u32 13)))))
+    (let pos (cast wrap u64 (bit.ctz_u32 cr)))
+    (if (or (eq pos (const u64 0)) (gt pos (const u64 6)))
+      (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+      (do))
+    (let good (simd.and (simd.gt x (simd.splat_u8 (const u32 47)))
+                        (simd.lt x (simd.splat_u8 (const u32 58)))))
+    (let gm (simd.movemask good))
+    (let mask (sub (shl (const u32 1) (cast wrap u32 pos)) (const u32 1)))
+    (if (ne (band gm mask) mask)
+      (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+      (do))
+    (let val (const u64 0))
+    (if (eq pos (const u64 3))
+      (do
+        (if (ne (simd.extract x (const u64 4)) (const u32 10))
+          (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+          (do))
+        (let a3 (band (simd.extract x (const u64 0)) (const u32 15)))
+        (let b3 (band (simd.extract x (const u64 1)) (const u32 15)))
+        (let c3 (band (simd.extract x (const u64 2)) (const u32 15)))
+        (set val (cast wrap u64 (bor (shl a3 (const u32 8))
+                                     (bor (shl b3 (const u32 4)) c3)))))
+      (do
+        (if (lt pos (const u64 3))
+          (do
+            (if (eq pos (const u64 2))
+              (do
+                (if (ne (simd.extract x (const u64 3)) (const u32 10))
+                  (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+                  (do))
+                (let a2 (band (simd.extract x (const u64 0)) (const u32 15)))
+                (let b2 (band (simd.extract x (const u64 1)) (const u32 15)))
+                (set val (cast wrap u64 (bor (shl a2 (const u32 4)) b2))))
+              (do
+                (if (ne (simd.extract x (const u64 2)) (const u32 10))
+                  (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+                  (do))
+                (set val (cast wrap u64 (band (simd.extract x (const u64 0)) (const u32 15)))))))
+          (do
+            (let w (str.load_u64_le view off))
+            (let lf (band (shr w (shl (add pos (const u64 1)) (const u64 3))) (const u64 255)))
+            (if (ne lf (const u64 10))
+              (do (return (make size_line (field size (const u64 0)) (field hdrlen (const u64 0)))))
+              (do))
+            (let bmask (sub (shl (const u64 1) (shl pos (const u64 3))) (const u64 1)))
+            (let ww (band (band w bmask) (const u64 1085102592571150095)))
+            (let i (const u64 0))
+            (while (lt i pos)
+              (do
+                (set val (bor (shl val (const u64 4)) (band ww (const u64 15))))
+                (set ww (shr ww (const u64 8)))
+                (set i (add i (const u64 1)))))))))
+    (return (make size_line (field size val) (field hdrlen (add pos (const u64 2))))))
+
+  ;; Common 256-byte chunk payloads compile to inline 32-byte moves instead of
+  ;; a generic memmove call; other sizes use the runtime path.
+  (fn copy_chunk_fast
+    (inline)
+    (params (buf i64) (dst u64) (src u64) (n u64))
+    (ret bool)
+    (effects alloc)
+    (if (eq n (const u64 256))
+      (do (return (bytes.copy_within buf dst src (const u64 256))))
+      (do))
+    (return (bytes.copy_within buf dst src n)))
+
+  ;; Decodes the first `len` bytes of the mutable `bytes` buffer in place.
+  ;; Body bytes move to the front; on Done the trailing unconsumed bytes
+  ;; follow them.
   (fn chunked_decode
-    (doc "Decode a chunked body in place in a std.vec u32 byte buffer.")
+    (doc "Decode a chunked body in place in a compact bytes buffer.")
     (params (dec i64) (buf i64) (len u64))
     (ret chunked_result)
     (effects alloc)
@@ -635,22 +652,49 @@
     (let bad (const bool false))
     (let running (const bool true))
 
-    ;; Fast path for complete standard chunked bodies.
+    ;; Fast path for complete standard chunked bodies at a fresh boundary.
     (if (and (eq st (const u32 0)) (eq n (const u64 0)))
       (do
         (let fcont (const bool true))
         (while (and fcont (lt src len))
           (do
-            (let co (call fast_try_chunk buf src len dst keep))
-            (let ck (get co kind))
-            (set src (get co src))
-            (set dst (get co dst))
-            (set st (get co st))
-            (set n (get co n))
-            (drop co)
-            (if (ne ck (const i64 0))
+            (let rem (sub len src))
+            (let view (bytes.as_string buf src rem))
+            (let sl (call parse_size_word view (const u64 0)))
+            (let hdrlen (get sl hdrlen))
+            (let sz (get sl size))
+            (drop sl)
+            (if (eq hdrlen (const u64 0))
               (do (set fcont (const bool false)))
-              (do)))))
+              (do
+                (let dstart (add src hdrlen))
+                (if (eq sz (const u64 0))
+                  (do
+                    (if keep
+                      (do
+                        (set st (const u32 16))
+                        (set src dstart)
+                        (set fcont (const bool false)))
+                      (do
+                        (let tr (call fast_trailers_view view hdrlen rem))
+                        (let tdone (get tr done))
+                        (let tnext (get tr next))
+                        (drop tr)
+                        (if tdone
+                          (do
+                            (set st (const u32 21))
+                            (set src (add src tnext))
+                            (set fcont (const bool false)))
+                          (do (set fcont (const bool false)))))))
+                  (do
+                    (let dpos (add dstart sz))
+                    (if (ne (band (str.load_u32_le view (add hdrlen sz)) (const u32 65535)) (const u32 2573))
+                      (do (set fcont (const bool false)))
+                      (do
+                        (let cfok (call copy_chunk_fast buf dst dstart sz))
+                        (drop cfok)
+                        (set dst (add dst sz))
+                        (set src (add dpos (const u64 2))))))))))))
       (do))
 
     (while (and running (lt src len))
@@ -663,14 +707,15 @@
               (do
                 (let avail (sub len src))
                 (let m (select (lt n avail) n avail))
-                (call copy_within_vec buf src dst m)
+                (let gok (bytes.copy_within buf dst src m))
+                (drop gok)
                 (set src (add src m))
                 (set dst (add dst m))
                 (if (eq m n)
                   (do (set st (const u32 14)) (set n (const u64 0)))
                   (do (set n (sub n m)))))
               (do
-                (let c (vec.get_u32 buf src (const u32 0)))
+                (let c (bytes.get_u8 buf src (const u32 0)))
                 (let cs (call chunked_step st n c))
                 (let cok (get cs ok))
                 (let cst (get cs state))
@@ -695,7 +740,11 @@
     (let rest (sub len src))
     (if (or (lt src len) stopped)
       (do
-        (call copy_within_vec buf src dst rest)
+        (if (gt rest (const u64 0))
+          (do
+            (let fok (bytes.copy_within buf dst src rest))
+            (drop fok))
+          (do))
         (call store_decoder_state dec st n)
         (return (call make_chunked_result (const i64 1) dst rest)))
       (do

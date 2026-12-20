@@ -70,7 +70,14 @@
     (ret u64)
     (effects io alloc)
     (let dec (call chunked_new))
-    (let b (vec.new_u32 (const u64 5000)))
+    (let blen (str.len buf))
+    (let b (bytes.new (add (mul blen (const u64 2)) (const u64 8))))
+    ;; Keep a pristine copy in the second half of the same bytes buffer and
+    ;; restore the work half with one byte-copy per iteration (same 4229-byte
+    ;; copy workload as pico's memcpy(work, buf, len)).
+    (let ap0 (bytes.append_str b buf))
+    (let ap1 (bytes.append_str b buf))
+    (drop ap0) (drop ap1)
     (let chk (const u64 0))
     (let i (const u64 0))
     (let t0 (const u64 0))
@@ -78,9 +85,9 @@
     (set t0 (time.monotonic_ns))
     (while (lt i iters)
       (do
-        (vec.clear_u32 b)
-        (let ap (vec.append_str_u32 b buf))
-        (let r (call chunked_decode dec b (str.len buf)))
+        (let cp (bytes.copy_within b (const u64 0) blen blen))
+        (drop cp)
+        (let r (call chunked_decode dec b blen))
         (set chk (bxor chk (add (get r out) (cast wrap u64 (get r status)))))
         (drop r)
         ;; reset decoder state to fresh
@@ -94,7 +101,7 @@
       (do (print "chk=") (print chk))
       (do))
     (call chunked_free dec)
-    (vec.free_u32 b)
+    (bytes.free b)
     (return (sub t1 t0)))
 
   (fn run_entry
