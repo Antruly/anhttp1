@@ -308,10 +308,9 @@
       (do))
     (let vrel (add crel (const u64 1)))
     (let stopm (call mask32_value_stop x))
-    (let sm0 (shr stopm (cast wrap u32 vrel)))
-    (if (ne sm0 (const u32 0))
+    (if (ne stopm (const u32 0))
       (do
-        (let rela (add vrel (cast wrap u64 (bit.ctz_u32 sm0))))
+        (let rela (cast wrap u64 (bit.ctz_u32 stopm)))
         (return (call header_finish_hit buf p crel vrel p rela n)))
       (do))
     (let q (add p (const u64 32)))
@@ -390,12 +389,11 @@
     (if (ge (add p vrel) n)
       (do (return (call fallback_header)))
       (do))
-    (let shb (cast wrap u32 (add (cast wrap u64 sh0) vrel)))
-    (let sm (shr (call mask32_value_stop x) shb))
+    (let sm (shr (call mask32_value_stop x) sh0))
     (if (eq sm (const u32 0))
       (do (return (call fallback_header)))
       (do))
-    (let rel (add vrel (cast wrap u64 (bit.ctz_u32 sm))))
+    (let rel (cast wrap u64 (bit.ctz_u32 sm)))
     (return (call header_finish_hit buf p crel vrel p rel n)))
 
   (type struct header_block
@@ -941,33 +939,41 @@
         (let hnl (const u64 0))
         (let nextp (const u64 0))
         (let x (simd.load_str32_unchecked buf p))
-        (let bad (call mask32_non_tchar x tbl_lo tbl_hi))
-        (let crel (cast wrap u64 (bit.ctz_u32 bad)))
-        (let ok (const bool false))
-        (let ab (const u64 0))
-        (if (ne crel (const u64 0))
+        ;; The first stop byte in the block is the line's CR whenever the
+        ;; field name is valid (tchars and ':' are never stop bytes), so the
+        ;; value-end chain does not wait for the name classification.
+        (let sm (call mask32_value_stop x))
+        (let have_end (const bool false))
+        (let endp (const u64 0))
+        (if (ne sm (const u32 0))
           (do
-            (if (eq (str.byte_at_unchecked buf (add p crel)) (const u32 58))
+            (let ab0 (add p (cast wrap u64 (bit.ctz_u32 sm))))
+            (if (eq (str.load_u16_le_unchecked buf ab0) (const u32 2573))
               (do
-                (let sm (call mask32_value_stop x))
-                (if (ne sm (const u32 0))
+                (set have_end (const bool true))
+                (set endp ab0))
+              (do)))
+          (do
+            (let ab (call scan_header_cont buf p n))
+            (if (and (lt ab n)
+                     (eq (str.load_u16_le_unchecked buf ab) (const u32 2573)))
+              (do
+                (set have_end (const bool true))
+                (set endp ab))
+              (do))))
+        (let ok (const bool false))
+        (if have_end
+          (do
+            (let bad (call mask32_non_tchar x tbl_lo tbl_hi))
+            (let crel (cast wrap u64 (bit.ctz_u32 bad)))
+            (if (and (ne crel (const u64 0)) (lt crel (const u64 30)))
+              (do
+                (if (eq (str.byte_at_unchecked buf (add p crel)) (const u32 58))
                   (do
-                    (let ab0 (add p (cast wrap u64 (bit.ctz_u32 sm))))
-                    (if (eq (str.load_u16_le_unchecked buf ab0) (const u32 2573))
-                      (do
-                        (set ok (const bool true))
-                        (set nextp (add ab0 (const u64 2)))
-                        (set hnl crel))
-                      (do)))
-                  (do
-                    (set ab (call scan_header_cont buf p n))
-                    (if (and (lt ab n)
-                             (eq (str.load_u16_le_unchecked buf ab) (const u32 2573)))
-                      (do
-                        (set ok (const bool true))
-                        (set nextp (add ab (const u64 2)))
-                        (set hnl crel))
-                      (do)))))
+                    (set ok (const bool true))
+                    (set nextp (add endp (const u64 2)))
+                    (set hnl crel))
+                  (do)))
               (do)))
           (do))
 
