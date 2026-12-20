@@ -765,8 +765,9 @@
     (params (buf string) (p u64) (n u64))
     (ret u64)
     (effects alloc)
-    ;; Scans continuation blocks after the first 32 bytes.  Returns the
-    ;; absolute stop position, or n when no safe stop exists.
+    ;; Scans continuation blocks after the first 32 bytes.  The CR mask drives
+    ;; the returned position; the value-stop mask validates that no earlier
+    ;; stop byte exists.  Any mismatch returns n so the caller falls back.
     ;; Every returned stop satisfies stop + 2 <= n.
     (let q (add p (const u64 32)))
     (let safe (sub n (const u64 33)))
@@ -777,28 +778,30 @@
         (let sm0 (call mask32_value_stop y0))
         (if (ne cr0 (const u32 0))
           (do
-            (let k0 (bit.ctz_u32 cr0))
-            (let s0 (bit.ctz_u32 sm0))
-            (if (eq s0 k0)
-              (do (return (add q (cast wrap u64 k0))))
-              (do (return (add q (cast wrap u64 s0))))))
+            (let k0 (cast wrap u32 (bit.ctz_u32 cr0)))
+            (let lowm (sub (shl (const u32 1) k0) (const u32 1)))
+            (if (ne (band sm0 lowm) (const u32 0))
+              (do (return n))
+              (do))
+            (return (add q (cast wrap u64 k0))))
           (do
             (if (ne sm0 (const u32 0))
-              (do (return (add q (cast wrap u64 (bit.ctz_u32 sm0)))))
+              (do (return n))
               (do))))
         (let y1 (simd.load_str32_unchecked buf (add q (const u64 32))))
         (let cr1 (call mask32_cr y1))
         (let sm1 (call mask32_value_stop y1))
         (if (ne cr1 (const u32 0))
           (do
-            (let k1 (bit.ctz_u32 cr1))
-            (let s1 (bit.ctz_u32 sm1))
-            (if (eq s1 k1)
-              (do (return (add (add q (const u64 32)) (cast wrap u64 k1))))
-              (do (return (add (add q (const u64 32)) (cast wrap u64 s1))))))
+            (let k1 (cast wrap u32 (bit.ctz_u32 cr1)))
+            (let lowm1 (sub (shl (const u32 1) k1) (const u32 1)))
+            (if (ne (band sm1 lowm1) (const u32 0))
+              (do (return n))
+              (do))
+            (return (add (add q (const u64 32)) (cast wrap u64 k1))))
           (do
             (if (ne sm1 (const u32 0))
-              (do (return (add (add q (const u64 32)) (cast wrap u64 (bit.ctz_u32 sm1)))))
+              (do (return n))
               (do))))
         (set q (add q (const u64 64)))))
     (while (le q safe)
@@ -808,14 +811,15 @@
         (let m (call mask32_value_stop y))
         (if (ne cr (const u32 0))
           (do
-            (let kc (bit.ctz_u32 cr))
-            (let sc (bit.ctz_u32 m))
-            (if (eq sc kc)
-              (do (return (add q (cast wrap u64 kc))))
-              (do (return (add q (cast wrap u64 sc))))))
+            (let kc (cast wrap u32 (bit.ctz_u32 cr)))
+            (let lowmc (sub (shl (const u32 1) kc) (const u32 1)))
+            (if (ne (band m lowmc) (const u32 0))
+              (do (return n))
+              (do))
+            (return (add q (cast wrap u64 kc))))
           (do
             (if (ne m (const u32 0))
-              (do (return (add q (cast wrap u64 (bit.ctz_u32 m)))))
+              (do (return n))
               (do))))
         (set q (add q (const u64 32)))))
     (if (and (lt q n) (ge n (const u64 32)))
