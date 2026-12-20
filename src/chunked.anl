@@ -420,7 +420,105 @@
               (field out out_v)
               (field rest rest_v))))
 
+  (fn store_decoder_state
+    (params (dec i64) (st u32) (n u64))
+    (ret unit)
+    (effects alloc)
+    (let w0 (vec.set_u32 dec (const u64 0) st))
+    (let w1 (vec.set_u32 dec (const u64 1) (cast wrap u32 n)))
+    (let w2 (vec.set_u32 dec (const u64 2) (cast wrap u32 (shr n (const u64 32)))))
+    (drop w0) (drop w1) (drop w2)
+    (return (const unit)))
+
+
+  (type struct fast_tr
+    (field done bool)
+    (field next u64))
+
+  ;; Fast strict trailer scan from state TrStart.  On completion returns
+  ;; done=true with next just past the empty line; otherwise returns the
+  ;; start of the current trailer line so the general state machine can
+  ;; finish (or reject) it.
+  (fn fast_trailers
+    (params (buf i64) (src u64) (len u64))
+    (ret fast_tr)
+    (effects alloc)
+    (let s src)
+    (let lstart src)
+    (let cont (const bool true))
+    (while cont
+      (do
+        (if (ge s len)
+          (do (set cont (const bool false)))
+          (do
+            (let tf (vec.get_u32 buf s (const u32 0)))
+            (if (eq tf (const u32 13))
+              (do
+                (if (ge (add s (const u64 1)) len)
+                  (do (set lstart s) (set cont (const bool false)))
+                  (do
+                    (if (ne (vec.get_u32 buf (add s (const u64 1)) (const u32 0)) (const u32 10))
+                      (do (set lstart s) (set cont (const bool false)))
+                      (do
+                        (set s (add s (const u64 2)))
+                        (return (make fast_tr (field done (const bool true)) (field next s))))))))
+              (do
+                (set lstart s)
+                (if (not (call is_tchar_u32 tf))
+                  (do (set cont (const bool false)))
+                  (do
+                    (set s (add s (const u64 1)))
+                    (let ncont (const bool true))
+                    (while (and ncont (lt s len))
+                      (do
+                        (let nc (vec.get_u32 buf s (const u32 0)))
+                        (if (call is_tchar_u32 nc)
+                          (do (set s (add s (const u64 1))))
+                          (do (set ncont (const bool false))))))
+                    (if (ge s len)
+                      (do (set cont (const bool false)))
+                      (do
+                        (if (ne (vec.get_u32 buf s (const u32 0)) (const u32 58))
+                          (do (set cont (const bool false)))
+                          (do
+                            (set s (add s (const u64 1)))
+                            (let vcont (const bool true))
+                            (while (and vcont (lt s len))
+                              (do
+                                (let vc (vec.get_u32 buf s (const u32 0)))
+                                (if (call is_value_char_u32 vc)
+                                  (do (set s (add s (const u64 1))))
+                                  (do (set vcont (const bool false))))))
+                            (if (ge s len)
+                              (do (set cont (const bool false)))
+                              (do
+                                (if (ne (vec.get_u32 buf s (const u32 0)) (const u32 13))
+                                  (do (set cont (const bool false)))
+                                  (do
+                                    (if (or (ge (add s (const u64 1)) len)
+                                            (ne (vec.get_u32 buf (add s (const u64 1)) (const u32 0)) (const u32 10)))
+                                      (do (set cont (const bool false)))
+                                      (do (set s (add s (const u64 2)))))))))))))))))))))
+    (return (make fast_tr (field done (const bool false)) (field next lstart))))
+
+  (type struct fast_cr
+    (field kind i64)
+    (field src u64)
+    (field dst u64)
+    (field st u32)
+    (field n u64))
+
+  (fn make_fast_cr
+    (inline)
+    (params (k i64) (s u64) (d u64) (stv u32) (nv u64))
+    (ret fast_cr)
+    (effects)
+    (return (make fast_cr
+              (field kind k) (field src s) (field dst d)
+              (field st stv) (field n nv))))
+
   (fn copy_within_vec
+    (inline)
     (params (buf i64) (src u64) (dst u64) (m u64))
     (ret unit)
     (effects alloc)
@@ -431,15 +529,92 @@
     (drop ok)
     (return (const unit)))
 
-  (fn store_decoder_state
-    (params (dec i64) (st u32) (n u64))
-    (ret unit)
+  ;; One standard chunk step from a fresh chunk boundary.  kind=0 means
+  ;; another fast chunk may follow; kind=1 hands the updated positions and
+  ;; decoder state to the general byte-wise state machine.
+  (fn fast_try_chunk
+    (params (buf i64) (src u64) (len u64) (dst u64) (keep bool))
+    (ret fast_cr)
     (effects alloc)
-    (let w0 (vec.set_u32 dec (const u64 0) st))
-    (let w1 (vec.set_u32 dec (const u64 1) (cast wrap u32 n)))
-    (let w2 (vec.set_u32 dec (const u64 2) (cast wrap u32 (shr n (const u64 32)))))
-    (drop w0) (drop w1) (drop w2)
-    (return (const unit)))
+    (let pos src)
+    (let sz (const u64 0))
+    (let hexok (const bool true))
+    (let contdig (const bool true))
+    (let stopc (const u32 0))
+    (let havec (const bool false))
+    (while (and contdig (and hexok (lt pos len)))
+      (do
+        (let hc (vec.get_u32 buf pos (const u32 0)))
+        (let hd (cast wrap u32 (sub hc (const u32 48))))
+        (let hl (cast wrap u32 (sub (bor hc (const u32 32)) (const u32 97))))
+        (let isd (lt hd (const u32 10)))
+        (if (or isd (lt hl (const u32 6)))
+          (do
+            (let hv (select isd hd (add hl (const u32 10))))
+            (if (gt sz (const u64 1152921504606846975))
+              (do (set hexok (const bool false)))
+              (do (set sz (add (mul sz (const u64 16)) (cast wrap u64 hv)))))
+            (set pos (add pos (const u64 1))))
+          (do
+            (set stopc hc)
+            (set havec (const bool true))
+            (set contdig (const bool false))))))
+    (if (not hexok)
+      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
+      (do))
+    (if (not havec)
+      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
+      (do))
+    (if (not (gt pos src))
+      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
+      (do))
+    (if (ne stopc (const u32 13))
+      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
+      (do))
+    (if (ge (add pos (const u64 1)) len)
+      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
+      (do))
+    (if (ne (vec.get_u32 buf (add pos (const u64 1)) (const u32 0)) (const u32 10))
+      (do (return (call make_fast_cr (const i64 1) src dst (const u32 0) (const u64 0))))
+      (do))
+    (let dstart (add pos (const u64 2)))
+    (if (eq sz (const u64 0))
+      (do
+        (if keep
+          (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 16) (const u64 0))))
+          (do))
+        (let tr (call fast_trailers buf dstart len))
+        (let tdone (get tr done))
+        (let tnext (get tr next))
+        (drop tr)
+        (if tdone
+          (do (return (call make_fast_cr (const i64 1) tnext dst (const u32 21) (const u64 0))))
+          (do (return (call make_fast_cr (const i64 1) tnext dst (const u32 16) (const u64 0))))))
+      (do))
+    (let avail (sub len dstart))
+    (if (gt sz avail)
+      (do
+        (if (gt avail (const u64 0))
+          (do (call copy_within_vec buf dstart dst avail))
+          (do))
+        (let rem (sub sz avail))
+        (return (call make_fast_cr (const i64 1) len (add dst avail) (const u32 13) rem)))
+      (do))
+    (let dpos (add dstart sz))
+    (if (ge dpos len)
+      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
+      (do))
+    (if (ne (vec.get_u32 buf dpos (const u32 0)) (const u32 13))
+      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
+      (do))
+    (if (ge (add dpos (const u64 1)) len)
+      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
+      (do))
+    (if (ne (vec.get_u32 buf (add dpos (const u64 1)) (const u32 0)) (const u32 10))
+      (do (return (call make_fast_cr (const i64 1) dstart dst (const u32 13) sz)))
+      (do))
+    (call copy_within_vec buf dstart dst sz)
+    (return (call make_fast_cr (const i64 0) (add dpos (const u64 2)) (add dst sz) (const u32 0) (const u64 0))))
 
   ;; Decodes the first `len` u32 byte elements of `buf` in place.  Body bytes
   ;; move to the front; on Done the trailing unconsumed bytes follow them.
@@ -459,6 +634,25 @@
     (let dst (const u64 0))
     (let bad (const bool false))
     (let running (const bool true))
+
+    ;; Fast path for complete standard chunked bodies.
+    (if (and (eq st (const u32 0)) (eq n (const u64 0)))
+      (do
+        (let fcont (const bool true))
+        (while (and fcont (lt src len))
+          (do
+            (let co (call fast_try_chunk buf src len dst keep))
+            (let ck (get co kind))
+            (set src (get co src))
+            (set dst (get co dst))
+            (set st (get co st))
+            (set n (get co n))
+            (drop co)
+            (if (ne ck (const i64 0))
+              (do (set fcont (const bool false)))
+              (do)))))
+      (do))
+
     (while (and running (lt src len))
       (do
         (if (or (eq st (const u32 21))

@@ -201,7 +201,6 @@
     (return p))
 
   (fn scan_token
-    (inline)
     (params (b string) (i u64))
     (ret u64)
     (effects)
@@ -236,7 +235,6 @@
     (return (call scan_token_slow b p)))
 
   (fn scan_target
-    (inline)
     (params (b string) (i u64))
     (ret u64)
     (effects)
@@ -287,7 +285,6 @@
     (return p))
 
   (fn scan_method
-    (inline)
     (params (b string) (i u64))
     (ret u64)
     (effects)
@@ -313,7 +310,6 @@
     (return (call scan_token b i)))
 
   (fn scan_value
-    (inline)
     (params (b string) (i u64))
     (ret u64)
     (effects)

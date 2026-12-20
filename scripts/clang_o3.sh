@@ -5,18 +5,28 @@
 # inlining at every hot parser call site).
 args=()
 irfile=""
+expect_ir=0
+prev_x=0
 for a in "$@"; do
   case "$a" in
     -O0|-O2|-O3|-Os|-Oz) ;;
+    -x)
+      args+=("$a")
+      prev_x=1
+      ;;
     *)
       args+=("$a")
-      if [ -f "$a" ] && [[ "$a" != *.c ]] && [[ "$a" != *.o ]]; then
+      if [ "$prev_x" = 1 ]; then
+        if [ "$a" = "ir" ]; then expect_ir=1; else expect_ir=0; fi
+        prev_x=0
+      elif [ "$expect_ir" = 1 ]; then
         irfile="$a"
+        expect_ir=0
       fi
       ;;
   esac
 done
-if [ -n "$irfile" ]; then
+if [ -n "$irfile" ] && [ -f "$irfile" ]; then
   python3 - "$irfile" <<'PY'
 import sys
 p = sys.argv[1]
