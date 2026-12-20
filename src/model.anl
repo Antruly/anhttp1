@@ -1,0 +1,222 @@
+(anl 1
+  (module anhttp1.model)
+
+  ;; ------------------------------------------------------------------
+  ;; Parse result status / error codes / body framing constants
+  ;; ------------------------------------------------------------------
+
+  ;; status field of parse_result
+  (fn status_partial (params) (ret i64) (effects) (return (const i64 0)))
+  (fn status_complete (params) (ret i64) (effects) (return (const i64 1)))
+  (fn status_error (params) (ret i64) (effects) (return (const i64 2)))
+
+  ;; error codes (verilith-http Error variants)
+  (fn err_none (params) (ret i64) (effects) (return (const i64 0)))
+  (fn err_method (params) (ret i64) (effects) (return (const i64 1)))
+  (fn err_target (params) (ret i64) (effects) (return (const i64 2)))
+  (fn err_version (params) (ret i64) (effects) (return (const i64 3)))
+  (fn err_status (params) (ret i64) (effects) (return (const i64 4)))
+  (fn err_newline (params) (ret i64) (effects) (return (const i64 5)))
+  (fn err_header_name (params) (ret i64) (effects) (return (const i64 6)))
+  (fn err_header_value (params) (ret i64) (effects) (return (const i64 7)))
+  (fn err_too_many_headers (params) (ret i64) (effects) (return (const i64 8)))
+  (fn err_content_length (params) (ret i64) (effects) (return (const i64 9)))
+  (fn err_transfer_encoding (params) (ret i64) (effects) (return (const i64 10)))
+  (fn err_content_length_and_transfer_encoding (params) (ret i64) (effects) (return (const i64 11)))
+  (fn err_transfer_encoding_http10 (params) (ret i64) (effects) (return (const i64 12)))
+  (fn err_host (params) (ret i64) (effects) (return (const i64 13)))
+  (fn err_chunked (params) (ret i64) (effects) (return (const i64 14)))
+
+  ;; Whether the head is well formed but its framing is ambiguous/invalid.
+  (fn error_is_framing
+    (params (code i64))
+    (ret bool)
+    (effects)
+    (if (eq code (const i64 9)) (do (return (const bool true))) (do))
+    (if (eq code (const i64 10)) (do (return (const bool true))) (do))
+    (if (eq code (const i64 11)) (do (return (const bool true))) (do))
+    (if (eq code (const i64 12)) (do (return (const bool true))) (do))
+    (if (eq code (const i64 13)) (do (return (const bool true))) (do))
+    (return (const bool false)))
+
+  (fn error_message
+    (params (code i64))
+    (ret string)
+    (effects)
+    (if (eq code (const i64 0)) (do (return "ok")) (do))
+    (if (eq code (const i64 1)) (do (return "invalid method")) (do))
+    (if (eq code (const i64 2)) (do (return "invalid request target")) (do))
+    (if (eq code (const i64 3)) (do (return "invalid HTTP version")) (do))
+    (if (eq code (const i64 4)) (do (return "invalid status line")) (do))
+    (if (eq code (const i64 5)) (do (return "line not ended by CRLF")) (do))
+    (if (eq code (const i64 6)) (do (return "invalid field name")) (do))
+    (if (eq code (const i64 7)) (do (return "invalid field value")) (do))
+    (if (eq code (const i64 8)) (do (return "too many field lines")) (do))
+    (if (eq code (const i64 9)) (do (return "invalid or repeated Content-Length")) (do))
+    (if (eq code (const i64 10)) (do (return "invalid Transfer-Encoding")) (do))
+    (if (eq code (const i64 11)) (do (return "both Content-Length and Transfer-Encoding")) (do))
+    (if (eq code (const i64 12)) (do (return "Transfer-Encoding in HTTP/1.0")) (do))
+    (if (eq code (const i64 13)) (do (return "missing or repeated Host")) (do))
+    (if (eq code (const i64 14)) (do (return "invalid chunked body")) (do))
+    (return "unknown error"))
+
+  ;; body framing kinds
+  (fn body_empty (params) (ret u64) (effects) (return (const u64 0)))
+  (fn body_length (params) (ret u64) (effects) (return (const u64 1)))
+  (fn body_chunked (params) (ret u64) (effects) (return (const u64 2)))
+  (fn body_close (params) (ret u64) (effects) (return (const u64 3)))
+
+  ;; ------------------------------------------------------------------
+  ;; Types
+  ;; ------------------------------------------------------------------
+
+  (type struct parse_result
+    (field status i64)          ;; status_partial / status_complete / status_error
+    (field err i64)             ;; err_none or ERR_*
+    (field method_off u64)
+    (field method_len u64)
+    (field target_off u64)
+    (field target_len u64)
+    (field reason_off u64)
+    (field reason_len u64)
+    (field minor_version u64)
+    (field http_status u64)
+    (field head_len u64)
+    (field body_kind u64)       ;; body_* constants
+    (field body_len u64)        ;; Content-Length when body_kind == body_length
+    (field header_count u64))
+
+  (type struct parse_options
+    (field last_len u64)
+    (field max_headers u64))
+
+  (type struct chunked_result
+    (field status i64)          ;; 0 More, 1 Done, 2 Error (see CHUNKED_*)
+    (field out u64)
+    (field rest u64))
+
+  (fn default_options
+    (params)
+    (ret parse_options)
+    (effects)
+    (return (make parse_options
+              (field last_len (const u64 0))
+              (field max_headers (const u64 100)))))
+
+  (fn make_result
+    (inline)
+    (params
+      (st i64) (er i64)
+      (mo u64) (ml u64) (to u64) (tl u64)
+      (ro u64) (rl u64)
+      (minor u64) (code u64) (head u64)
+      (bk u64) (bl u64) (hc u64))
+    (ret parse_result)
+    (effects)
+    (return (make parse_result
+              (field status st)
+              (field err er)
+              (field method_off mo)
+              (field method_len ml)
+              (field target_off to)
+              (field target_len tl)
+              (field reason_off ro)
+              (field reason_len rl)
+              (field minor_version minor)
+              (field http_status code)
+              (field head_len head)
+              (field body_kind bk)
+              (field body_len bl)
+              (field header_count hc))))
+
+  (fn partial_result
+    (inline)
+    (params)
+    (ret parse_result)
+    (effects)
+    (return (make parse_result
+              (field status (const i64 0))
+              (field err (const i64 0))
+              (field method_off (const u64 0))
+              (field method_len (const u64 0))
+              (field target_off (const u64 0))
+              (field target_len (const u64 0))
+              (field reason_off (const u64 0))
+              (field reason_len (const u64 0))
+              (field minor_version (const u64 0))
+              (field http_status (const u64 0))
+              (field head_len (const u64 0))
+              (field body_kind (const u64 0))
+              (field body_len (const u64 0))
+              (field header_count (const u64 0)))))
+
+  (fn error_result
+    (inline)
+    (params (er i64))
+    (ret parse_result)
+    (effects)
+    (return (make parse_result
+              (field status (const i64 2))
+              (field err er)
+              (field method_off (const u64 0))
+              (field method_len (const u64 0))
+              (field target_off (const u64 0))
+              (field target_len (const u64 0))
+              (field reason_off (const u64 0))
+              (field reason_len (const u64 0))
+              (field minor_version (const u64 0))
+              (field http_status (const u64 0))
+              (field head_len (const u64 0))
+              (field body_kind (const u64 0))
+              (field body_len (const u64 0))
+              (field header_count (const u64 0)))))
+
+  ;; ------------------------------------------------------------------
+  ;; Header span table accessors
+  ;; Layout in the caller's std.vec: 4 x u32 per header
+  ;;   [name_off, name_len, value_off, value_len]
+  ;; Offsets are byte offsets into the buffer the head was parsed from.
+  ;; ------------------------------------------------------------------
+
+  (fn header_count
+    (inline)
+    (params (hdrs i64))
+    (ret u64)
+    (effects alloc)
+    (return (shr (vec.len_u32 hdrs) (const u64 2))))
+
+  (fn header_name_off
+    (inline)
+    (params (hdrs i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (let b (shl i (const u64 2)))
+    (return (cast wrap u64 (vec.get_u32 hdrs b (const u32 0)))))
+
+  (fn header_name_len
+    (inline)
+    (params (hdrs i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (let b (add (shl i (const u64 2)) (const u64 1)))
+    (return (cast wrap u64 (vec.get_u32 hdrs b (const u32 0)))))
+
+  (fn header_name
+    (inline)
+    (params (buf string) (hdrs i64) (i u64))
+    (ret string)
+    (effects alloc)
+    (let base (shl i (const u64 2)))
+    (let n (vec.get_u32 hdrs base (const u32 0)))
+    (let l (vec.get_u32 hdrs (add base (const u64 1)) (const u32 0)))
+    (return (str.slice buf (cast wrap u64 n) (cast wrap u64 l))))
+
+  (fn header_value
+    (inline)
+    (params (buf string) (hdrs i64) (i u64))
+    (ret string)
+    (effects alloc)
+    (let base (shl i (const u64 2)))
+    (let n (vec.get_u32 hdrs (add base (const u64 2)) (const u32 0)))
+    (let l (vec.get_u32 hdrs (add base (const u64 3)) (const u32 0)))
+    (return (str.slice buf (cast wrap u64 n) (cast wrap u64 l)))))

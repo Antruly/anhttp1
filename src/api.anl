@@ -1,0 +1,50 @@
+(anl 1
+  (module anhttp1.api)
+
+  (import "model.anl"
+    (only parse_result parse_options default_options
+          status_partial status_complete status_error
+          err_none err_method err_target err_version err_status err_newline
+          err_header_name err_header_value err_too_many_headers
+          err_content_length err_transfer_encoding
+          err_content_length_and_transfer_encoding
+          err_transfer_encoding_http10 err_host err_chunked
+          error_is_framing error_message
+          body_empty body_length body_chunked body_close
+          header_count header_name header_value header_name_off header_name_len))
+  (import "scan.anl"
+    (only is_digit is_tchar is_target_char is_value_char is_ows lower
+          scan_token scan_target scan_value scan_ows trim_ows_end ci_eq ci_eq_dash))
+  (import "parse.anl"
+    (only parse_request_with_impl parse_response_impl))
+
+  (fn parse_request
+    (doc "Parse a request head from buf into hdrs (std.vec u32 spans, 4 per header).")
+    (params (buf string) (hdrs i64))
+    (ret parse_result)
+    (effects alloc)
+    (return (call parse_request_with_impl buf hdrs (const u64 0) (const u64 100))))
+
+  (fn parse_request_with
+    (doc "Parse a request head with options: last_len resume hint and max_headers.")
+    (params (buf string) (hdrs i64) (opts parse_options))
+    (ret parse_result)
+    (effects alloc)
+    (let ll (get opts last_len))
+    (let mx (get opts max_headers))
+    (drop opts)
+    (return (call parse_request_with_impl buf hdrs ll mx)))
+
+  (fn parse_response
+    (doc "Parse a response head. head_request/connect_request select RFC 9112 6.3 framing.")
+    (params (buf string) (hdrs i64) (head_request bool) (connect_request bool))
+    (ret parse_result)
+    (effects alloc)
+    (return (call parse_response_impl buf hdrs (const u64 100) head_request connect_request)))
+
+  (fn parse_response_with
+    (doc "Parse a response head with an explicit max_headers limit.")
+    (params (buf string) (hdrs i64) (max_headers u64) (head_request bool) (connect_request bool))
+    (ret parse_result)
+    (effects alloc)
+    (return (call parse_response_impl buf hdrs max_headers head_request connect_request))))

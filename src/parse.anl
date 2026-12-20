@@ -1,0 +1,843 @@
+(anl 1
+  (module anhttp1.parse)
+
+  (import "model.anl"
+    (only parse_result parse_options default_options
+          partial_result error_result make_result
+          status_complete
+          body_empty body_length body_chunked body_close))
+  (import "scan.anl"
+    (only is_digit is_tchar is_target_char is_value_char is_ows lower
+          scan_token scan_target scan_value scan_ows trim_ows_end ci_eq ci_eq_dash))
+
+  ;; ------------------------------------------------------------------
+  ;; Small grammar helpers
+  ;; ------------------------------------------------------------------
+
+  ;; 0 = invalid, 1 = partial, 2 = done (next = pos + 2)
+  (fn crlf_at
+    (inline)
+    (params (b string) (pos u64))
+    (ret i64)
+    (effects)
+    (let n (str.len b))
+    (if (ge pos n)
+      (do (return (const i64 1)))
+      (do))
+    (let c (str.byte_at b pos))
+    (if (ne c (const u8 13))
+      (do (return (const i64 0)))
+      (do))
+    (if (ge (add pos (const u64 1)) n)
+      (do (return (const i64 1)))
+      (do))
+    (if (ne (str.byte_at b (add pos (const u64 1))) (const u8 10))
+      (do (return (const i64 0)))
+      (do))
+    (return (const i64 2)))
+
+  ;; 0..9 = minor version done (next = pos + 8); 10 = partial; 11 = invalid
+  (fn version_at
+    (inline)
+    (params (b string) (pos u64))
+    (ret u64)
+    (effects)
+    (let n (str.len b))
+    (let pref "HTTP/1.")
+    (let i (const u64 0))
+    (while (lt i (const u64 7))
+      (do
+        (if (ge (add pos i) n)
+          (do (return (const u64 10)))
+          (do))
+        (if (ne (str.byte_at b (add pos i)) (str.byte_at pref i))
+          (do (return (const u64 11)))
+          (do))
+        (set i (add i (const u64 1)))))
+    (if (ge (add pos (const u64 7)) n)
+      (do (return (const u64 10)))
+      (do))
+    (let c7 (str.byte_at b (add pos (const u64 7))))
+    (if (call is_digit c7)
+      (do (return (cast wrap u64 (sub c7 (const u8 48)))))
+      (do))
+    (return (const u64 11)))
+
+  ;; 0..999 = status code done (next = pos + 3); 1000 = partial; 1001 = invalid
+  (fn status_at
+    (inline)
+    (params (b string) (pos u64))
+    (ret u64)
+    (effects)
+    (let n (str.len b))
+    (let avail (select (gt n pos) (sub n pos) (const u64 0)))
+    (if (lt avail (const u64 3))
+      (do
+        (if (and (ge avail (const u64 1))
+                 (not (call is_digit (str.byte_at b pos))))
+          (do (return (const u64 1001)))
+          (do))
+        (if (and (ge avail (const u64 2))
+                 (not (call is_digit (str.byte_at b (add pos (const u64 1))))))
+          (do (return (const u64 1001)))
+          (do))
+        (return (const u64 1000)))
+      (do))
+    (let c0 (str.byte_at b pos))
+    (let c1 (str.byte_at b (add pos (const u64 1))))
+    (let c2 (str.byte_at b (add pos (const u64 2))))
+    (if (not (and (and (call is_digit c0) (call is_digit c1)) (call is_digit c2)))
+      (do (return (const u64 1001)))
+      (do))
+    (let d0 (cast wrap u64 (sub c0 (const u8 48))))
+    (let d1 (cast wrap u64 (sub c1 (const u8 48))))
+    (let d2 (cast wrap u64 (sub c2 (const u8 48))))
+    (return (add (add (mul d0 (const u64 100)) (mul d1 (const u64 10))) d2)))
+
+  ;; ------------------------------------------------------------------
+  ;; Header block
+  ;; ------------------------------------------------------------------
+
+  (type struct one_header
+    (field kind i64)   ;; 0 partial, 1 done, 2 invalid
+    (field next u64)
+    (field noff u64)
+    (field nlen u64)
+    (field voff u64)
+    (field vlen u64))
+
+  (fn parse_one_header
+    (params (buf string) (p u64))
+    (ret one_header)
+    (effects)
+    (let n (str.len buf))
+    (let ne (call scan_token buf p))
+    (if (eq ne p)
+      (do (return (make one_header
+                     (field kind (const i64 2))
+                     (field next (const u64 0))
+                     (field noff (const u64 0)) (field nlen (const u64 0))
+                     (field voff (const u64 0)) (field vlen (const u64 0)))))
+      (do))
+    (if (ge ne n)
+      (do (return (make one_header
+                     (field kind (const i64 0))
+                     (field next (const u64 0))
+                     (field noff (const u64 0)) (field nlen (const u64 0))
+                     (field voff (const u64 0)) (field vlen (const u64 0)))))
+      (do))
+    (if (ne (str.byte_at buf ne) (const u8 58))
+      (do (return (make one_header
+                     (field kind (const i64 2))
+                     (field next (const u64 0))
+                     (field noff (const u64 0)) (field nlen (const u64 0))
+                     (field voff (const u64 0)) (field vlen (const u64 0)))))
+      (do))
+    (let vs (call scan_ows buf (add ne (const u64 1))))
+    ;; Value run scanned from line start: name, colon and leading OWS are
+    ;; valid value bytes, same result as scanning from vs.
+    (let ve (call scan_value buf p))
+    (let cr (call crlf_at buf ve))
+    (if (eq cr (const i64 1))
+      (do (return (make one_header
+                     (field kind (const i64 0))
+                     (field next (const u64 0))
+                     (field noff (const u64 0)) (field nlen (const u64 0))
+                     (field voff (const u64 0)) (field vlen (const u64 0)))))
+      (do))
+    (if (eq cr (const i64 0))
+      (do (return (make one_header
+                     (field kind (const i64 2))
+                     (field next (const u64 0))
+                     (field noff (const u64 0)) (field nlen (const u64 0))
+                     (field voff (const u64 0)) (field vlen (const u64 0)))))
+      (do))
+    (let vend (call trim_ows_end buf vs ve))
+    (return (make one_header
+              (field kind (const i64 1))
+              (field next (add ve (const u64 2)))
+              (field noff p)
+              (field nlen (sub ne p))
+              (field voff vs)
+              (field vlen (sub vend vs)))))
+
+  (type struct header_block
+    (field kind i64)   ;; 0 partial, 1 done, 2 invalid
+    (field pos u64)
+    (field count u64))
+
+  (fn parse_headers_block
+    (params (buf string) (pos u64) (max_headers u64) (hdrs i64))
+    (ret header_block)
+    (effects alloc)
+    (let n (str.len buf))
+    (let p pos)
+    (let cnt (const u64 0))
+    (let done (const bool false))
+    (let endp (const u64 0))
+    (while (not done)
+      (do
+        (if (ge p n)
+          (do (return (make header_block
+                         (field kind (const i64 0))
+                         (field pos (const u64 0))
+                         (field count cnt))))
+          (do))
+        (let first (str.byte_at buf p))
+        (if (eq first (const u8 13))
+          (do
+            (let cr (call crlf_at buf p))
+            (if (eq cr (const i64 1))
+              (do (return (make header_block
+                             (field kind (const i64 0))
+                             (field pos (const u64 0))
+                             (field count cnt))))
+              (do))
+            (if (eq cr (const i64 0))
+              (do (return (make header_block
+                             (field kind (const i64 2))
+                             (field pos (const u64 0))
+                             (field count cnt))))
+              (do))
+            (set endp (add p (const u64 2)))
+            (set done (const bool true)))
+          (do
+            (if (eq cnt max_headers)
+              (do (return (make header_block
+                             (field kind (const i64 2))
+                             (field pos (const u64 0))
+                             (field count cnt))))
+              (do))
+            (let h (call parse_one_header buf p))
+            (let hk (get h kind))
+            (let hn (get h next))
+            (let hno (get h noff))
+            (let hnl (get h nlen))
+            (let hvo (get h voff))
+            (let hvl (get h vlen))
+            (drop h)
+            (if (ne hk (const i64 1))
+              (do (return (make header_block
+                             (field kind hk)
+                             (field pos (const u64 0))
+                             (field count cnt))))
+              (do))
+            (let app_ok (vec.append_u32_4 hdrs
+              (cast wrap u32 hno)
+              (cast wrap u32 hnl)
+              (cast wrap u32 hvo)
+              (cast wrap u32 hvl)))
+            (set cnt (add cnt (const u64 1)))
+            (set p hn)))))
+    (return (make header_block
+              (field kind (const i64 1))
+              (field pos endp)
+              (field count cnt))))
+
+  ;; ------------------------------------------------------------------
+  ;; Framing fields
+  ;; ------------------------------------------------------------------
+
+  (fn parse_cl_value
+    (params (buf string) (off u64) (len u64))
+    (ret u64)
+    (effects)
+    ;; invalid sentinel is U64_MAX; valid values are at most 19 nines
+    (if (or (eq len (const u64 0)) (gt len (const u64 19)))
+      (do (return (const u64 18446744073709551615)))
+      (do))
+    (let acc (const u64 0))
+    (let i (const u64 0))
+    (while (lt i len)
+      (do
+        (let c (str.byte_at buf (add off i)))
+        (if (not (call is_digit c))
+          (do (return (const u64 18446744073709551615)))
+          (do))
+        (set acc (add (mul acc (const u64 10)) (cast wrap u64 (sub c (const u8 48)))))
+        (set i (add i (const u64 1)))))
+    (return acc))
+
+  ;; 0 invalid, 1 valid (chunked not last), 2 valid (chunked last)
+  (fn parse_te_list
+    (params (v string))
+    (ret u64)
+    (effects)
+    (let n (str.len v))
+    (let i (const u64 0))
+    (let chunked_last (const bool false))
+    (let cont (const bool true))
+    (let result (const u64 1))
+    (while cont
+      (do
+        (let a (call scan_ows v i))
+        (if (ge a n)
+          (do
+            (set result (select chunked_last (const u64 2) (const u64 1)))
+            (set cont (const bool false)))
+          (do
+            (let ca (str.byte_at v a))
+            (if (eq ca (const u8 44))
+              (do
+                (set i (add a (const u64 1))))
+              (do
+                (let e (call scan_token v a))
+                (if (eq e a)
+                  (do
+                    (set result (const u64 0))
+                    (set cont (const bool false)))
+                  (do
+                    (if chunked_last
+                      (do
+                        (set result (const u64 0))
+                        (set cont (const bool false)))
+                      (do
+                        (let clen (sub e a))
+                        (if (eq clen (const u64 7))
+                          (do (set chunked_last (call ci_eq v a clen "chunked")))
+                          (do (set chunked_last (const bool false))))
+                        (let f (call scan_ows v e))
+                        (if (ge f n)
+                          (do
+                            (set result (select chunked_last (const u64 2) (const u64 1)))
+                            (set cont (const bool false)))
+                          (do
+                            (if (eq (str.byte_at v f) (const u8 44))
+                              (do (set i (add f (const u64 1))))
+                              (do
+                                (set result (const u64 0))
+                                (set cont (const bool false))))))))))))))))
+    (return result))
+
+  (type struct fields_out
+    (field err i64)
+    (field cl_present bool)
+    (field cl_val u64)
+    (field te_present bool)
+    (field te_chunked bool)
+    (field hosts u64))
+
+  (fn make_fields_out
+    (inline)
+    (params (err i64) (cp bool) (cv u64) (tp bool) (tc bool) (hs u64))
+    (ret fields_out)
+    (effects)
+    (return (make fields_out
+              (field err err) (field cl_present cp) (field cl_val cv)
+              (field te_present tp) (field te_chunked tc) (field hosts hs))))
+
+  (fn scan_fields
+    (params (buf string) (hdrs i64) (count u64))
+    (ret fields_out)
+    (effects alloc)
+    (let cl_present (const bool false))
+    (let cl_val (const u64 0))
+    (let te_present (const bool false))
+    (let te_chunked (const bool false))
+    (let hosts (const u64 0))
+    (let idx (const u64 0))
+    (while (lt idx count)
+      (do
+        (let base (shl idx (const u64 2)))
+        (let noff (cast wrap u64 (vec.get_u32 hdrs base (const u32 0))))
+        (let nlen (cast wrap u64 (vec.get_u32 hdrs (add base (const u64 1)) (const u32 0))))
+        (let voff (cast wrap u64 (vec.get_u32 hdrs (add base (const u64 2)) (const u32 0))))
+        (let vlen (cast wrap u64 (vec.get_u32 hdrs (add base (const u64 3)) (const u32 0))))
+        (if (call ci_eq buf noff nlen "content-length")
+          (do
+            (let cv (call parse_cl_value buf voff vlen))
+            (if (eq cv (const u64 18446744073709551615))
+              (do (return (call make_fields_out (const i64 9) cl_present cl_val te_present te_chunked hosts)))
+              (do))
+            (if (and cl_present (ne cl_val cv))
+              (do (return (call make_fields_out (const i64 9) cl_present cl_val te_present te_chunked hosts)))
+              (do))
+            (set cl_present (const bool true))
+            (set cl_val cv))
+          (do
+            (if (call ci_eq buf noff nlen "transfer-encoding")
+              (do
+                (if te_present
+                  (do (return (call make_fields_out (const i64 10) cl_present cl_val te_present te_chunked hosts)))
+                  (do))
+                (let v (str.slice buf voff vlen))
+                (let tr (call parse_te_list v))
+                (if (eq tr (const u64 0))
+                  (do (return (call make_fields_out (const i64 10) cl_present cl_val te_present te_chunked hosts)))
+                  (do))
+                (set te_present (const bool true))
+                (set te_chunked (eq tr (const u64 2))))
+              (do
+                (if (call ci_eq_dash buf noff nlen "content-length")
+                  (do (return (call make_fields_out (const i64 9) cl_present cl_val te_present te_chunked hosts)))
+                  (do))
+                (if (call ci_eq_dash buf noff nlen "transfer-encoding")
+                  (do (return (call make_fields_out (const i64 10) cl_present cl_val te_present te_chunked hosts)))
+                  (do))
+                (if (call ci_eq buf noff nlen "host")
+                  (do
+                    (if (lt hosts (const u64 2))
+                      (do (set hosts (add hosts (const u64 1))))
+                      (do)))
+                  (do))))))
+        (set idx (add idx (const u64 1)))))
+    (return (call make_fields_out (const i64 0) cl_present cl_val te_present te_chunked hosts)))
+
+  (type struct frame_out
+    (field err i64)
+    (field kind u64)
+    (field len u64))
+
+  (fn make_frame_out
+    (inline)
+    (params (er_v i64) (k_v u64) (l_v u64))
+    (ret frame_out)
+    (effects)
+    (return (make frame_out
+              (field err er_v)
+              (field kind k_v)
+              (field len l_v))))
+
+  (fn request_framing
+    (params (buf string) (hdrs i64) (count u64) (minor u64))
+    (ret frame_out)
+    (effects alloc)
+    (let fo (call scan_fields buf hdrs count))
+    (let ferr (get fo err))
+    (let fclp (get fo cl_present))
+    (let fclv (get fo cl_val))
+    (let ftep (get fo te_present))
+    (let ftec (get fo te_chunked))
+    (let fhosts (get fo hosts))
+    (drop fo)
+    (if (ne ferr (const i64 0))
+      (do (return (call make_frame_out ferr (const u64 0) (const u64 0))))
+      (do))
+    (if (or (gt fhosts (const u64 1))
+            (and (ge minor (const u64 1)) (eq fhosts (const u64 0))))
+      (do (return (call make_frame_out (const i64 13) (const u64 0) (const u64 0))))
+      (do))
+    (if (and ftep (eq minor (const u64 0)))
+      (do (return (call make_frame_out (const i64 12) (const u64 0) (const u64 0))))
+      (do))
+    (if (and ftep fclp)
+      (do (return (call make_frame_out (const i64 11) (const u64 0) (const u64 0))))
+      (do))
+    (if (and ftep (not ftec))
+      (do (return (call make_frame_out (const i64 10) (const u64 0) (const u64 0))))
+      (do))
+    (if ftep
+      (do (return (call make_frame_out (const i64 0) (const u64 2) (const u64 0))))
+      (do))
+    (if fclp
+      (do (return (call make_frame_out (const i64 0) (const u64 1) fclv)))
+      (do))
+    (return (call make_frame_out (const i64 0) (const u64 0) (const u64 0))))
+
+  (fn response_framing
+    (params (buf string) (hdrs i64) (count u64) (minor u64) (status u64) (head bool) (connect bool))
+    (ret frame_out)
+    (effects alloc)
+    (let fo (call scan_fields buf hdrs count))
+    (let ferr (get fo err))
+    (let fclp (get fo cl_present))
+    (let fclv (get fo cl_val))
+    (let ftep (get fo te_present))
+    (let ftec (get fo te_chunked))
+    (drop fo)
+    (if (ne ferr (const i64 0))
+      (do (return (call make_frame_out ferr (const u64 0) (const u64 0))))
+      (do))
+    (if (and ftep (eq minor (const u64 0)))
+      (do (return (call make_frame_out (const i64 12) (const u64 0) (const u64 0))))
+      (do))
+    (if (and ftep fclp)
+      (do (return (call make_frame_out (const i64 11) (const u64 0) (const u64 0))))
+      (do))
+    (if (or head
+            (or (and (ge status (const u64 100)) (le status (const u64 199)))
+                (or (eq status (const u64 204))
+                    (or (eq status (const u64 304))
+                        (and connect
+                             (and (ge status (const u64 200))
+                                  (le status (const u64 299))))))))
+      (do (return (call make_frame_out (const i64 0) (const u64 0) (const u64 0))))
+      (do))
+    (if ftep
+      (do
+        (if ftec
+          (do (return (call make_frame_out (const i64 0) (const u64 2) (const u64 0))))
+          (do (return (call make_frame_out (const i64 0) (const u64 3) (const u64 0))))))
+      (do))
+    (if fclp
+      (do (return (call make_frame_out (const i64 0) (const u64 1) fclv)))
+      (do))
+    (return (call make_frame_out (const i64 0) (const u64 3) (const u64 0))))
+
+  ;; ------------------------------------------------------------------
+  ;; Diagnosis (only run after a rejection; matches verilith diagnose.rs)
+  ;; ------------------------------------------------------------------
+
+  (fn line_end
+    (params (buf string) (i u64) (other i64))
+    (ret i64)
+    (effects)
+    (let n (str.len buf))
+    (if (lt i n)
+      (do
+        (let c (str.byte_at buf i))
+        (if (eq c (const u8 10))
+          (do (return (const i64 5)))
+          (do))
+        (if (eq c (const u8 13))
+          (do
+            (if (and (lt (add i (const u64 1)) n)
+                     (ne (str.byte_at buf (add i (const u64 1))) (const u8 10)))
+              (do (return (const i64 5)))
+              (do)))
+          (do)))
+      (do))
+    (return other))
+
+  (fn diag_crlf
+    (params (buf string) (i u64))
+    (ret bool)
+    (effects)
+    (let n (str.len buf))
+    (if (ge (add i (const u64 1)) n)
+      (do (return (const bool false)))
+      (do))
+    (return (and (eq (str.byte_at buf i) (const u8 13))
+                 (eq (str.byte_at buf (add i (const u64 1))) (const u8 10)))))
+
+  (fn diag_version_ok
+    (params (buf string) (i u64))
+    (ret bool)
+    (effects)
+    (let n (str.len buf))
+    (if (gt (add i (const u64 8)) n)
+      (do (return (const bool false)))
+      (do))
+    (let p (str.slice buf i (const u64 7)))
+    (if (not (str.eq p "HTTP/1."))
+      (do (return (const bool false)))
+      (do))
+    (return (call is_digit (str.byte_at buf (add i (const u64 7))))))
+
+  (fn diagnose_headers
+    (params (buf string) (start u64) (max_headers u64))
+    (ret i64)
+    (effects)
+    (let n (str.len buf))
+    (let i start)
+    (let cnt (const u64 0))
+    (let cont (const bool true))
+    (while cont
+      (do
+        (if (ge i n)
+          (do (set cont (const bool false)) (return (const i64 5)))
+          (do))
+        (let fc (str.byte_at buf i))
+        (if (or (eq fc (const u8 13)) (eq fc (const u8 10)))
+          (do (set cont (const bool false)) (return (const i64 5)))
+          (do))
+        (if (eq cnt max_headers)
+          (do (set cont (const bool false)) (return (const i64 8)))
+          (do))
+        (let hne (call scan_token buf i))
+        (if (or (eq hne i)
+                (or (ge hne n) (ne (str.byte_at buf hne) (const u8 58))))
+          (do (set cont (const bool false)) (return (const i64 6)))
+          (do))
+        (let hvs (call scan_ows buf (add hne (const u64 1))))
+        (let hve (call scan_value buf hvs))
+        (if (not (call diag_crlf buf hve))
+          (do (set cont (const bool false)) (return (call line_end buf hve (const i64 7))))
+          (do))
+        (set i (add hve (const u64 2)))
+        (set cnt (add cnt (const u64 1)))))
+    (return (const i64 5)))
+
+  (fn diagnose_request
+    (params (buf string) (max_headers u64))
+    (ret i64)
+    (effects)
+    (let n (str.len buf))
+    (let s (const u64 0))
+    (let skipping (const bool true))
+    (while skipping
+      (do
+        (if (not (call diag_crlf buf s))
+          (do (set skipping (const bool false)))
+          (do (set s (add s (const u64 2)))))))
+    (if (lt s n)
+      (do
+        (let cs (str.byte_at buf s))
+        (if (or (eq cs (const u8 13)) (eq cs (const u8 10)))
+          (do (return (const i64 5)))
+          (do)))
+      (do))
+    (let me (call scan_token buf s))
+    (if (or (eq me s)
+            (or (ge me n) (ne (str.byte_at buf me) (const u8 32))))
+      (do (return (const i64 1)))
+      (do))
+    (let t (add me (const u64 1)))
+    (let te (call scan_target buf t))
+    (if (or (eq te t)
+            (or (ge te n) (ne (str.byte_at buf te) (const u8 32))))
+      (do (return (const i64 2)))
+      (do))
+    (let vi (add te (const u64 1)))
+    (if (not (call diag_version_ok buf vi))
+      (do (return (const i64 3)))
+      (do))
+    (let h (add vi (const u64 8)))
+    (if (not (call diag_crlf buf h))
+      (do (return (call line_end buf h (const i64 3))))
+      (do))
+    (return (call diagnose_headers buf (add h (const u64 2)) max_headers)))
+
+  (fn diagnose_response
+    (params (buf string) (max_headers u64))
+    (ret i64)
+    (effects)
+    (let n (str.len buf))
+    (if (not (call diag_version_ok buf (const u64 0)))
+      (do (return (const i64 3)))
+      (do))
+    (let j (const u64 8))
+    (if (lt (add j (const u64 4)) n)
+      (do
+        (if (not (and (eq (str.byte_at buf j) (const u8 32))
+                      (and (call is_digit (str.byte_at buf (add j (const u64 1))))
+                           (and (call is_digit (str.byte_at buf (add j (const u64 2))))
+                                (call is_digit (str.byte_at buf (add j (const u64 3))))))))
+          (do (return (const i64 4)))
+          (do)))
+      (do (return (const i64 4))))
+    (let k (add j (const u64 4)))
+    (let re k)
+    (if (and (lt k n) (eq (str.byte_at buf k) (const u8 32)))
+      (do (set re (call scan_value buf (add k (const u64 1)))))
+      (do))
+    (if (not (call diag_crlf buf re))
+      (do (return (call line_end buf re (const i64 4))))
+      (do))
+    (return (call diagnose_headers buf (add re (const u64 2)) max_headers)))
+
+  ;; True if some CRLFCRLF ends at a position >= from (verilith
+  ;; request_resume's crlfcrlf_after).
+  (fn crlfcrlf_after
+    (params (buf string) (from u64))
+    (ret bool)
+    (effects)
+    (let n (str.len buf))
+    (let i (select (lt from (const u64 3)) (const u64 3) from))
+    (while (lt i n)
+      (do
+        (if (and
+              (eq (str.byte_at buf i) (const u8 10))
+              (and (eq (str.byte_at buf (sub i (const u64 1))) (const u8 13))
+                   (and (eq (str.byte_at buf (sub i (const u64 2))) (const u8 10))
+                        (eq (str.byte_at buf (sub i (const u64 3))) (const u8 13)))))
+          (do (return (const bool true)))
+          (do))
+        (set i (add i (const u64 1)))))
+    (return (const bool false)))
+
+  ;; ------------------------------------------------------------------
+  ;; Request parsing
+  ;; ------------------------------------------------------------------
+
+  (fn parse_request_with_impl
+    (params (buf string) (hdrs i64) (last_len u64) (max_headers u64))
+    (ret parse_result)
+    (effects alloc)
+    (vec.clear_u32 hdrs)
+    (let n (str.len buf))
+
+    ;; verilith resume shortcut: if last_len > 0 and the newly appended bytes
+    ;; contain no CRLFCRLF, the head cannot be complete yet.
+    (if (gt last_len (const u64 0))
+      (do
+        (if (le last_len n)
+          (do
+            (if (not (call crlfcrlf_after buf last_len))
+              (do (return (call partial_result)))
+              (do)))
+          (do)))
+      (do))
+
+    ;; Leading empty lines.
+    (let p (const u64 0))
+    (let skipping (const bool true))
+    (while skipping
+      (do
+        (if (ge p n)
+          (do (return (call partial_result)))
+          (do))
+        (let c (str.byte_at buf p))
+        (if (ne c (const u8 13))
+          (do (set skipping (const bool false)))
+          (do
+            (if (ge (add p (const u64 1)) n)
+              (do (return (call partial_result)))
+              (do))
+            (if (ne (str.byte_at buf (add p (const u64 1))) (const u8 10))
+              (do (return (call error_result (call diagnose_request buf max_headers))))
+              (do))
+            (set p (add p (const u64 2)))))))
+
+    ;; method SP
+    (let s p)
+    (let me (call scan_token buf s))
+    (if (ge me n)
+      (do (return (call partial_result)))
+      (do))
+    (if (or (eq me s) (ne (str.byte_at buf me) (const u8 32)))
+      (do (return (call error_result (call diagnose_request buf max_headers))))
+      (do))
+
+    ;; target SP
+    (let t (add me (const u64 1)))
+    (let te (call scan_target buf t))
+    (if (ge te n)
+      (do (return (call partial_result)))
+      (do))
+    (if (or (eq te t) (ne (str.byte_at buf te) (const u8 32)))
+      (do (return (call error_result (call diagnose_request buf max_headers))))
+      (do))
+
+    ;; version CRLF
+    (let vpos (add te (const u64 1)))
+    (let ver (call version_at buf vpos))
+    (if (eq ver (const u64 10))
+      (do (return (call partial_result)))
+      (do))
+    (if (gt ver (const u64 9))
+      (do (return (call error_result (call diagnose_request buf max_headers))))
+      (do))
+    (let hstart (add vpos (const u64 8)))
+    (let cr (call crlf_at buf hstart))
+    (if (eq cr (const i64 1))
+      (do (return (call partial_result)))
+      (do))
+    (if (eq cr (const i64 0))
+      (do (return (call error_result (call diagnose_request buf max_headers))))
+      (do))
+    (let hpos (add hstart (const u64 2)))
+
+    ;; headers
+    (let hb (call parse_headers_block buf hpos max_headers hdrs))
+    (let hkind (get hb kind))
+    (let hend (get hb pos))
+    (let hcnt (get hb count))
+    (drop hb)
+    (if (eq hkind (const i64 0))
+      (do (return (call partial_result)))
+      (do))
+    (if (eq hkind (const i64 2))
+      (do (return (call error_result (call diagnose_request buf max_headers))))
+      (do))
+
+    ;; framing
+    (let fo (call request_framing buf hdrs hcnt ver))
+    (let ferr (get fo err))
+    (let fkind (get fo kind))
+    (let flen (get fo len))
+    (drop fo)
+    (if (ne ferr (const i64 0))
+      (do (return (call error_result ferr)))
+      (do))
+
+    (return (call make_result
+              (call status_complete)
+              (const i64 0)
+              s (sub me s)
+              t (sub te t)
+              (const u64 0) (const u64 0)
+              ver (const u64 0)
+              hend
+              fkind flen hcnt)))
+
+  ;; ------------------------------------------------------------------
+  ;; Response parsing
+  ;; ------------------------------------------------------------------
+
+  (fn parse_response_impl
+    (params (buf string) (hdrs i64) (max_headers u64) (head bool) (connect bool))
+    (ret parse_result)
+    (effects alloc)
+    (vec.clear_u32 hdrs)
+    (let n (str.len buf))
+
+    (let ver (call version_at buf (const u64 0)))
+    (if (eq ver (const u64 10))
+      (do (return (call partial_result)))
+      (do))
+    (if (gt ver (const u64 9))
+      (do (return (call error_result (call diagnose_response buf max_headers))))
+      (do))
+    (let j (const u64 8))
+    (if (ge j n)
+      (do (return (call partial_result)))
+      (do))
+    (if (ne (str.byte_at buf j) (const u8 32))
+      (do (return (call error_result (call diagnose_response buf max_headers))))
+      (do))
+    (let code (call status_at buf (add j (const u64 1))))
+    (if (eq code (const u64 1000))
+      (do (return (call partial_result)))
+      (do))
+    (if (eq code (const u64 1001))
+      (do (return (call error_result (call diagnose_response buf max_headers))))
+      (do))
+    (let k (add j (const u64 4)))
+    (let rs k)
+    (if (and (lt k n) (eq (str.byte_at buf k) (const u8 32)))
+      (do (set rs (add k (const u64 1))))
+      (do))
+    (let re rs)
+    (if (gt rs k)
+      (do (set re (call scan_value buf rs)))
+      (do))
+    (let cr (call crlf_at buf re))
+    (if (eq cr (const i64 1))
+      (do (return (call partial_result)))
+      (do))
+    (if (eq cr (const i64 0))
+      (do (return (call error_result (call diagnose_response buf max_headers))))
+      (do))
+    (let hpos (add re (const u64 2)))
+    (let hb (call parse_headers_block buf hpos max_headers hdrs))
+    (let hkind (get hb kind))
+    (let hend (get hb pos))
+    (let hcnt (get hb count))
+    (drop hb)
+    (if (eq hkind (const i64 0))
+      (do (return (call partial_result)))
+      (do))
+    (if (eq hkind (const i64 2))
+      (do (return (call error_result (call diagnose_response buf max_headers))))
+      (do))
+
+    (let fo (call response_framing buf hdrs hcnt ver code head connect))
+    (let ferr (get fo err))
+    (let fkind (get fo kind))
+    (let flen (get fo len))
+    (drop fo)
+    (if (ne ferr (const i64 0))
+      (do (return (call error_result ferr)))
+      (do))
+
+    (return (call make_result
+              (call status_complete)
+              (const i64 0)
+              (const u64 0) (const u64 0)
+              (const u64 0) (const u64 0)
+              rs (sub re rs)
+              ver code
+              hend
+              fkind flen hcnt)))
+)

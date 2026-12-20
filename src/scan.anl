@@ -1,0 +1,155 @@
+(anl 1
+  (module anhttp1.scan)
+
+  (fn is_digit
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (return (and (ge c (const u8 48)) (le c (const u8 57)))))
+
+  ;; tchar per RFC 9110 5.6.2
+  (fn is_tchar
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (if (and (ge c (const u8 48)) (le c (const u8 57))) (do (return (const bool true))) (do))
+    (if (and (ge c (const u8 65)) (le c (const u8 90))) (do (return (const bool true))) (do))
+    (if (and (ge c (const u8 97)) (le c (const u8 122))) (do (return (const bool true))) (do))
+    (if (eq c (const u8 33)) (do (return (const bool true))) (do))  ;; !
+    (if (eq c (const u8 35)) (do (return (const bool true))) (do))  ;; #
+    (if (eq c (const u8 36)) (do (return (const bool true))) (do))  ;; $
+    (if (eq c (const u8 37)) (do (return (const bool true))) (do))  ;; %
+    (if (eq c (const u8 38)) (do (return (const bool true))) (do))  ;; &
+    (if (eq c (const u8 39)) (do (return (const bool true))) (do))  ;; '
+    (if (eq c (const u8 42)) (do (return (const bool true))) (do))  ;; *
+    (if (eq c (const u8 43)) (do (return (const bool true))) (do))  ;; +
+    (if (eq c (const u8 45)) (do (return (const bool true))) (do))  ;; -
+    (if (eq c (const u8 46)) (do (return (const bool true))) (do))  ;; .
+    (if (eq c (const u8 94)) (do (return (const bool true))) (do))  ;; ^
+    (if (eq c (const u8 95)) (do (return (const bool true))) (do))  ;; _
+    (if (eq c (const u8 96)) (do (return (const bool true))) (do))  ;; `
+    (if (eq c (const u8 124)) (do (return (const bool true))) (do)) ;; |
+    (if (eq c (const u8 126)) (do (return (const bool true))) (do)) ;; ~
+    (return (const bool false)))
+
+  (fn is_target_char
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (return (and (gt c (const u8 32)) (ne c (const u8 127)))))
+
+  (fn is_value_char
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (if (eq c (const u8 9)) (do (return (const bool true))) (do))
+    (return (and (ge c (const u8 32)) (ne c (const u8 127)))))
+
+  (fn is_ows
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (if (eq c (const u8 32)) (do (return (const bool true))) (do))
+    (return (eq c (const u8 9))))
+
+  (fn lower
+    (inline)
+    (params (c u8))
+    (ret u8)
+    (effects)
+    (if (and (ge c (const u8 65)) (le c (const u8 90)))
+      (do (return (add c (const u8 32))))
+      (do))
+    (return c))
+
+  (fn scan_token
+    (inline)
+    (params (b string) (i u64))
+    (ret u64)
+    (effects)
+    (let n (str.len b))
+    (let p i)
+    (while (and (lt p n) (call is_tchar (str.byte_at b p)))
+      (do (set p (add p (const u64 1)))))
+    (return p))
+
+  (fn scan_target
+    (inline)
+    (params (b string) (i u64))
+    (ret u64)
+    (effects)
+    (let n (str.len b))
+    (let p i)
+    (while (and (lt p n) (call is_target_char (str.byte_at b p)))
+      (do (set p (add p (const u64 1)))))
+    (return p))
+
+  (fn scan_value
+    (inline)
+    (params (b string) (i u64))
+    (ret u64)
+    (effects)
+    (let n (str.len b))
+    (let p i)
+    (while (and (lt p n) (call is_value_char (str.byte_at b p)))
+      (do (set p (add p (const u64 1)))))
+    (return p))
+
+  (fn scan_ows
+    (inline)
+    (params (b string) (i u64))
+    (ret u64)
+    (effects)
+    (let n (str.len b))
+    (let p i)
+    (while (and (lt p n) (call is_ows (str.byte_at b p)))
+      (do (set p (add p (const u64 1)))))
+    (return p))
+
+  (fn trim_ows_end
+    (inline)
+    (params (b string) (s u64) (e u64))
+    (ret u64)
+    (effects)
+    (let p e)
+    (while (and (gt p s) (call is_ows (str.byte_at b (sub p (const u64 1)))))
+      (do (set p (sub p (const u64 1)))))
+    (return p))
+
+  ;; scan a header field value starting at i (verilith scans from line start;
+  ;; the equivalent from the value start is done by callers that have skipped
+  ;; leading OWS).  This variant scans from i using the value class until the
+  ;; first byte outside the class.
+  (fn ci_eq
+    (params (buf string) (off u64) (len u64) (lit string))
+    (ret bool)
+    (effects)
+    (if (ne len (str.len lit)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (while (lt i len) (do
+      (let c (call lower (str.byte_at buf (add off i))))
+      (if (ne c (str.byte_at lit i)) (do (return (const bool false))) (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  (fn ci_eq_dash
+    (params (buf string) (off u64) (len u64) (lit string))
+    (ret bool)
+    (effects)
+    (if (ne len (str.len lit)) (do (return (const bool false))) (do))
+    (let i (const u64 0))
+    (let lc (const u8 0))
+    (let l (const u8 0))
+    (while (lt i len) (do
+      (set lc (call lower (str.byte_at buf (add off i))))
+      (set l (str.byte_at lit i))
+      (if (and (ne lc l) (not (and (eq (str.byte_at buf (add off i)) (const u8 95)) (eq l (const u8 45)))))
+        (do (return (const bool false)))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return (const bool true))))
