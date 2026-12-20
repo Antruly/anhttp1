@@ -1,0 +1,14 @@
+[package]
+name = "anhttp1-bench"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "bench_verilith"
+path = "bench_verilith.rs"
+
+[dependencies]
+verilith-http = { path = "/home/zwy/projects/anhttp1-refs/verilith-http-0.1.0" }
+
+[profile.release]
+opt-level = 3

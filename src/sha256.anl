@@ -1,0 +1,316 @@
+(anl 1
+  (module anhttp1.sha256)
+  (import "bit.anl" (only rotr_u32))
+  (fn sha_k0
+    (inline)
+    (params (idx u32))
+    (ret u32)
+    (effects)
+
+    (if (eq idx (const u32 0)) (do (return (const u32 1116352408))) (do))
+
+    (if (eq idx (const u32 1)) (do (return (const u32 1899447441))) (do))
+
+    (if (eq idx (const u32 2)) (do (return (const u32 3049323471))) (do))
+
+    (if (eq idx (const u32 3)) (do (return (const u32 3921009573))) (do))
+
+    (if (eq idx (const u32 4)) (do (return (const u32 961987163))) (do))
+
+    (if (eq idx (const u32 5)) (do (return (const u32 1508970993))) (do))
+
+    (if (eq idx (const u32 6)) (do (return (const u32 2453635748))) (do))
+
+    (if (eq idx (const u32 7)) (do (return (const u32 2870763221))) (do))
+
+    (if (eq idx (const u32 8)) (do (return (const u32 3624381080))) (do))
+
+    (if (eq idx (const u32 9)) (do (return (const u32 310598401))) (do))
+
+    (if (eq idx (const u32 10)) (do (return (const u32 607225278))) (do))
+
+    (if (eq idx (const u32 11)) (do (return (const u32 1426881987))) (do))
+
+    (if (eq idx (const u32 12)) (do (return (const u32 1925078388))) (do))
+
+    (if (eq idx (const u32 13)) (do (return (const u32 2162078206))) (do))
+
+    (if (eq idx (const u32 14)) (do (return (const u32 2614888103))) (do))
+
+    (if (eq idx (const u32 15)) (do (return (const u32 3248222580))) (do))
+
+    (return (const u32 0)))
+
+  (fn sha_k1
+    (inline)
+    (params (idx u32))
+    (ret u32)
+    (effects)
+
+    (if (eq idx (const u32 0)) (do (return (const u32 3835390401))) (do))
+
+    (if (eq idx (const u32 1)) (do (return (const u32 4022224774))) (do))
+
+    (if (eq idx (const u32 2)) (do (return (const u32 264347078))) (do))
+
+    (if (eq idx (const u32 3)) (do (return (const u32 604807628))) (do))
+
+    (if (eq idx (const u32 4)) (do (return (const u32 770255983))) (do))
+
+    (if (eq idx (const u32 5)) (do (return (const u32 1249150122))) (do))
+
+    (if (eq idx (const u32 6)) (do (return (const u32 1555081692))) (do))
+
+    (if (eq idx (const u32 7)) (do (return (const u32 1996064986))) (do))
+
+    (if (eq idx (const u32 8)) (do (return (const u32 2554220882))) (do))
+
+    (if (eq idx (const u32 9)) (do (return (const u32 2821834349))) (do))
+
+    (if (eq idx (const u32 10)) (do (return (const u32 2952996808))) (do))
+
+    (if (eq idx (const u32 11)) (do (return (const u32 3210313671))) (do))
+
+    (if (eq idx (const u32 12)) (do (return (const u32 3336571891))) (do))
+
+    (if (eq idx (const u32 13)) (do (return (const u32 3584528711))) (do))
+
+    (if (eq idx (const u32 14)) (do (return (const u32 113926993))) (do))
+
+    (if (eq idx (const u32 15)) (do (return (const u32 338241895))) (do))
+
+    (return (const u32 0)))
+
+  (fn sha_k2
+    (inline)
+    (params (idx u32))
+    (ret u32)
+    (effects)
+
+    (if (eq idx (const u32 0)) (do (return (const u32 666307205))) (do))
+
+    (if (eq idx (const u32 1)) (do (return (const u32 773529912))) (do))
+
+    (if (eq idx (const u32 2)) (do (return (const u32 1294757372))) (do))
+
+    (if (eq idx (const u32 3)) (do (return (const u32 1396182291))) (do))
+
+    (if (eq idx (const u32 4)) (do (return (const u32 1695183700))) (do))
+
+    (if (eq idx (const u32 5)) (do (return (const u32 1986661051))) (do))
+
+    (if (eq idx (const u32 6)) (do (return (const u32 2177026350))) (do))
+
+    (if (eq idx (const u32 7)) (do (return (const u32 2456956037))) (do))
+
+    (if (eq idx (const u32 8)) (do (return (const u32 2730485921))) (do))
+
+    (if (eq idx (const u32 9)) (do (return (const u32 2820302411))) (do))
+
+    (if (eq idx (const u32 10)) (do (return (const u32 3259730800))) (do))
+
+    (if (eq idx (const u32 11)) (do (return (const u32 3345764771))) (do))
+
+    (if (eq idx (const u32 12)) (do (return (const u32 3516065817))) (do))
+
+    (if (eq idx (const u32 13)) (do (return (const u32 3600352804))) (do))
+
+    (if (eq idx (const u32 14)) (do (return (const u32 4094571909))) (do))
+
+    (if (eq idx (const u32 15)) (do (return (const u32 275423344))) (do))
+
+    (return (const u32 0)))
+
+  (fn sha_k3
+    (inline)
+    (params (idx u32))
+    (ret u32)
+    (effects)
+
+    (if (eq idx (const u32 0)) (do (return (const u32 430227734))) (do))
+
+    (if (eq idx (const u32 1)) (do (return (const u32 506948616))) (do))
+
+    (if (eq idx (const u32 2)) (do (return (const u32 659060556))) (do))
+
+    (if (eq idx (const u32 3)) (do (return (const u32 883997877))) (do))
+
+    (if (eq idx (const u32 4)) (do (return (const u32 958139571))) (do))
+
+    (if (eq idx (const u32 5)) (do (return (const u32 1322822218))) (do))
+
+    (if (eq idx (const u32 6)) (do (return (const u32 1537002063))) (do))
+
+    (if (eq idx (const u32 7)) (do (return (const u32 1747873779))) (do))
+
+    (if (eq idx (const u32 8)) (do (return (const u32 1955562222))) (do))
+
+    (if (eq idx (const u32 9)) (do (return (const u32 2024104815))) (do))
+
+    (if (eq idx (const u32 10)) (do (return (const u32 2227730452))) (do))
+
+    (if (eq idx (const u32 11)) (do (return (const u32 2361852424))) (do))
+
+    (if (eq idx (const u32 12)) (do (return (const u32 2428436474))) (do))
+
+    (if (eq idx (const u32 13)) (do (return (const u32 2756734187))) (do))
+
+    (if (eq idx (const u32 14)) (do (return (const u32 3204031479))) (do))
+
+    (if (eq idx (const u32 15)) (do (return (const u32 3329325298))) (do))
+
+    (return (const u32 0)))
+
+  (fn sha_k
+    (inline)
+    (params (idx u32))
+    (ret u32)
+    (effects)
+    (if (lt idx (const u32 16)) (do (return (call sha_k0 idx))) (do))
+    (if (lt idx (const u32 32)) (do (return (call sha_k1 (sub idx (const u32 16))))) (do))
+    (if (lt idx (const u32 48)) (do (return (call sha_k2 (sub idx (const u32 32))))) (do))
+    (return (call sha_k3 (sub idx (const u32 48)))))
+
+  (fn is_hex_nibble
+    (params (v u32))
+    (ret u32)
+    (effects)
+    (if (lt v (const u32 10)) (do (return (add v (const u32 48)))) (do))
+    (return (add v (const u32 87))))
+
+  (fn sha_pad_byte
+    (params (data string) (pos u64) (total u64) (block_end u64) (last_end u64))
+    (ret u32)
+    (effects)
+    (if (lt pos total) (do (return (cast wrap u32 (str.byte_at data pos)))) (do))
+    (if (eq pos total) (do (return (const u32 128))) (do))
+    (if (and (eq block_end last_end) (ge pos (sub block_end (const u64 8))))
+      (do
+        (let bitlen (mul total (const u64 8)))
+        (let jb (sub pos (sub block_end (const u64 8))))
+        (let sh (sub (const u64 56) (mul jb (const u64 8))))
+        (return (cast wrap u32 (band (shr bitlen sh) (const u64 255)))))
+      (do))
+    (return (const u32 0)))
+
+  (fn sha256_hex
+    (doc "Pure-AnLang SHA-256 of a string, lowercase hex (64 chars).")
+    (params (data string))
+    (ret string)
+    (effects alloc)
+    (let total (str.len data))
+    (let nblocks (shr (add total (const u64 72)) (const u64 6)))
+    (let last_end (shl nblocks (const u64 6)))
+    (let h0 (const u32 1779033703))
+    (let h1 (const u32 3144134277))
+    (let h2 (const u32 1013904242))
+    (let h3 (const u32 2773480762))
+    (let h4 (const u32 1359893119))
+    (let h5 (const u32 2600822924))
+    (let h6 (const u32 528734635))
+    (let h7 (const u32 1541459225))
+    (let w (vec.new_u32 (const u64 64)))
+    (let wfi (const u64 0))
+    (while (lt wfi (const u64 64))
+      (do
+        (let wfp (vec.push_u32 w (const u32 0)))
+        (drop wfp)
+        (set wfi (add wfi (const u64 1)))))
+    (let bi (const u64 0))
+    (while (lt bi nblocks)
+      (do
+        (let block_start (mul bi (const u64 64)))
+        (let block_end (add block_start (const u64 64)))
+        (let jw (const u64 0))
+        (while (lt jw (const u64 16))
+          (do
+            (let p (add block_start (mul jw (const u64 4))))
+            (let b0 (call sha_pad_byte data p total block_end last_end))
+            (let b1 (call sha_pad_byte data (add p (const u64 1)) total block_end last_end))
+            (let b2 (call sha_pad_byte data (add p (const u64 2)) total block_end last_end))
+            (let b3 (call sha_pad_byte data (add p (const u64 3)) total block_end last_end))
+            (let word (bor (shl b0 (const u32 24))
+                           (bor (shl b1 (const u32 16))
+                                (bor (shl b2 (const u32 8)) b3))))
+            (let wok (vec.set_u32 w jw word))
+            (drop wok)
+            (set jw (add jw (const u64 1)))))
+        (let t (const u64 16))
+        (while (lt t (const u64 64))
+          (do
+            (let w15 (vec.get_u32 w (sub t (const u64 15)) (const u32 0)))
+            (let w2 (vec.get_u32 w (sub t (const u64 2)) (const u32 0)))
+            (let w16 (vec.get_u32 w (sub t (const u64 16)) (const u32 0)))
+            (let w7 (vec.get_u32 w (sub t (const u64 7)) (const u32 0)))
+            (let ss0 (bxor (bxor (call rotr_u32 w15 (const u32 7))
+                                (call rotr_u32 w15 (const u32 18)))
+                          (shr w15 (const u32 3))))
+            (let ss1 (bxor (bxor (call rotr_u32 w2 (const u32 17))
+                                (call rotr_u32 w2 (const u32 19)))
+                          (shr w2 (const u32 10))))
+            (let ww (add (add w16 ss0) (add w7 ss1)))
+            (let wok2 (vec.set_u32 w t ww))
+            (drop wok2)
+            (set t (add t (const u64 1)))))
+        (let a h0) (let b h1) (let c h2) (let d h3)
+        (let e h4) (let ff h5) (let g h6) (let hh h7)
+        (let ti (const u64 0))
+        (while (lt ti (const u64 64))
+          (do
+            (let wt (vec.get_u32 w ti (const u32 0)))
+            (let kt (call sha_k (cast wrap u32 ti)))
+            (let cs1 (bxor (bxor (call rotr_u32 e (const u32 6))
+                                (call rotr_u32 e (const u32 11)))
+                          (call rotr_u32 e (const u32 25))))
+            (let chv (bxor (band e ff) (band (bitnot e) g)))
+            (let temp1 (add (add (add hh cs1) chv) (add kt wt)))
+            (let cs0 (bxor (bxor (call rotr_u32 a (const u32 2))
+                                (call rotr_u32 a (const u32 13)))
+                          (call rotr_u32 a (const u32 22))))
+            (let maj (bxor (band a b) (bxor (band a c) (band b c))))
+            (let temp2 (add cs0 maj))
+            (set hh g)
+            (set g ff)
+            (set ff e)
+            (set e (add d temp1))
+            (set d c)
+            (set c b)
+            (set b a)
+            (set a (add temp1 temp2))
+            (set ti (add ti (const u64 1)))))
+        (set h0 (add h0 a))
+        (set h1 (add h1 b))
+        (set h2 (add h2 c))
+        (set h3 (add h3 d))
+        (set h4 (add h4 e))
+        (set h5 (add h5 ff))
+        (set h6 (add h6 g))
+        (set h7 (add h7 hh))
+        (set bi (add bi (const u64 1)))))
+    (vec.free_u32 w)
+    (let out (vec.new_u32 (const u64 80)))
+    (let wi (const u64 0))
+    (while (lt wi (const u64 8))
+      (do
+        (let hv (const u32 0))
+        (if (eq wi (const u64 0)) (do (set hv h0)) (do))
+        (if (eq wi (const u64 1)) (do (set hv h1)) (do))
+        (if (eq wi (const u64 2)) (do (set hv h2)) (do))
+        (if (eq wi (const u64 3)) (do (set hv h3)) (do))
+        (if (eq wi (const u64 4)) (do (set hv h4)) (do))
+        (if (eq wi (const u64 5)) (do (set hv h5)) (do))
+        (if (eq wi (const u64 6)) (do (set hv h6)) (do))
+        (if (eq wi (const u64 7)) (do (set hv h7)) (do))
+        (let nib (const u32 0))
+        (while (lt nib (const u32 8))
+          (do
+            (let sh2 (mul (sub (const u32 7) nib) (const u32 4)))
+            (let nv (band (shr hv sh2) (const u32 15)))
+            (let chx (call is_hex_nibble nv))
+            (let pok3 (vec.push_u32 out chx))
+            (drop pok3)
+            (set nib (add nib (const u32 1)))))
+        (set wi (add wi (const u64 1)))))
+    (let res (vec.slice_to_string_u32 out (const u64 0) (const u64 64)))
+    (vec.free_u32 out)
+    (return res)))

@@ -1,0 +1,10 @@
+[package]
+name = "verilith-diff"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+verilith-http = { path = "/home/zwy/projects/anhttp1-refs/verilith-http-0.1.0" }
+
+[profile.release]
+opt-level = 3

@@ -1,0 +1,50 @@
+(anl 1
+  (module anhttp1.stream)
+
+  (import "model.anl" (only parse_result))
+  (import "api.anl" (only parse_request parse_response))
+
+  ;; Incremental convenience interface.  The hot path is always the one-shot
+  ;; parse_request / parse_response on a complete buffer; this helper keeps
+  ;; incoming bytes in a caller-owned std.vec and re-parses the accumulated
+  ;; prefix, so the final verdict is identical to parsing the whole input for
+  ;; any split of the stream.
+
+  (fn stream_new
+    (params (cap u64))
+    (ret i64)
+    (effects alloc)
+    (return (vec.new_u32 cap)))
+
+  (fn stream_free
+    (params (h i64))
+    (ret unit)
+    (effects alloc)
+    (vec.free_u32 h)
+    (return (const unit)))
+
+  (fn stream_bytes
+    (params (h i64))
+    (ret string)
+    (effects alloc)
+    (return (vec.slice_to_string_u32 h (const u64 0) (vec.len_u32 h))))
+
+  (fn stream_feed_request
+    (doc "Append chunk bytes and parse the accumulated request head.")
+    (params (h i64) (chunk string) (hdrs i64))
+    (ret parse_result)
+    (effects alloc)
+    (let ap (vec.append_str_u32 h chunk))
+    (drop ap)
+    (let buf (call stream_bytes h))
+    (return (call parse_request buf hdrs)))
+
+  (fn stream_feed_response
+    (doc "Append chunk bytes and parse the accumulated response head.")
+    (params (h i64) (chunk string) (hdrs i64) (head bool) (connect bool))
+    (ret parse_result)
+    (effects alloc)
+    (let ap (vec.append_str_u32 h chunk))
+    (drop ap)
+    (let buf (call stream_bytes h))
+    (return (call parse_response buf hdrs head connect))))

@@ -8,7 +8,8 @@
           body_empty body_length body_chunked body_close))
   (import "scan.anl"
     (only is_digit is_tchar is_target_char is_value_char is_ows lower
-          scan_token scan_target scan_value scan_ows trim_ows_end ci_eq ci_eq_dash))
+          scan_token scan_method scan_target scan_value scan_ows trim_ows_end ci_eq ci_eq_dash
+          mask_value_bad mask_value_stop mask_colon mask_token_fast_bad))
 
   ;; ------------------------------------------------------------------
   ;; Small grammar helpers
@@ -43,6 +44,17 @@
     (ret u64)
     (effects)
     (let n (str.len b))
+    (if (le (add pos (const u64 8)) n)
+      (do
+        (let w (str.load_u64_le b pos))
+        (if (ne (band w (const u64 72057594037927935)) (const u64 13001928209617992))
+          (do (return (const u64 11)))
+          (do))
+        (let c7 (cast wrap u32 (shr w (const u64 56))))
+        (if (lt c7 (const u32 48)) (do (return (const u64 11))) (do))
+        (if (gt c7 (const u32 57)) (do (return (const u64 11))) (do))
+        (return (cast wrap u64 (sub c7 (const u32 48)))))
+      (do))
     (let pref "HTTP/1.")
     (let i (const u64 0))
     (while (lt i (const u64 7))
@@ -57,9 +69,9 @@
     (if (ge (add pos (const u64 7)) n)
       (do (return (const u64 10)))
       (do))
-    (let c7 (str.byte_at b (add pos (const u64 7))))
-    (if (call is_digit c7)
-      (do (return (cast wrap u64 (sub c7 (const u8 48)))))
+    (let c8 (str.byte_at b (add pos (const u64 7))))
+    (if (call is_digit c8)
+      (do (return (cast wrap u64 (sub c8 (const u8 48)))))
       (do))
     (return (const u64 11)))
 
@@ -71,6 +83,24 @@
     (effects)
     (let n (str.len b))
     (let avail (select (gt n pos) (sub n pos) (const u64 0)))
+    (if (ge avail (const u64 4))
+      (do
+        (let w (str.load_u32_le b pos))
+        (let c0 (band w (const u32 255)))
+        (let c1 (band (shr w (const u32 8)) (const u32 255)))
+        (let c2 (band (shr w (const u32 16)) (const u32 255)))
+        (if (not (and (and (ge c0 (const u32 48)) (le c0 (const u32 57)))
+                      (and (ge c1 (const u32 48)) (le c1 (const u32 57)))))
+          (do (return (const u64 1001)))
+          (do))
+        (if (not (and (ge c2 (const u32 48)) (le c2 (const u32 57))))
+          (do (return (const u64 1001)))
+          (do))
+        (let d0 (cast wrap u64 (sub c0 (const u32 48))))
+        (let d1 (cast wrap u64 (sub c1 (const u32 48))))
+        (let d2 (cast wrap u64 (sub c2 (const u32 48))))
+        (return (add (add (mul d0 (const u64 100)) (mul d1 (const u64 10))) d2)))
+      (do))
     (if (lt avail (const u64 3))
       (do
         (if (and (ge avail (const u64 1))
@@ -83,16 +113,16 @@
           (do))
         (return (const u64 1000)))
       (do))
-    (let c0 (str.byte_at b pos))
-    (let c1 (str.byte_at b (add pos (const u64 1))))
-    (let c2 (str.byte_at b (add pos (const u64 2))))
-    (if (not (and (and (call is_digit c0) (call is_digit c1)) (call is_digit c2)))
+    (let s0 (str.byte_at b pos))
+    (let s1 (str.byte_at b (add pos (const u64 1))))
+    (let s2 (str.byte_at b (add pos (const u64 2))))
+    (if (not (and (and (call is_digit s0) (call is_digit s1)) (call is_digit s2)))
       (do (return (const u64 1001)))
       (do))
-    (let d0 (cast wrap u64 (sub c0 (const u8 48))))
-    (let d1 (cast wrap u64 (sub c1 (const u8 48))))
-    (let d2 (cast wrap u64 (sub c2 (const u8 48))))
-    (return (add (add (mul d0 (const u64 100)) (mul d1 (const u64 10))) d2)))
+    (let e0 (cast wrap u64 (sub s0 (const u8 48))))
+    (let e1 (cast wrap u64 (sub s1 (const u8 48))))
+    (let e2 (cast wrap u64 (sub s2 (const u8 48))))
+    (return (add (add (mul e0 (const u64 100)) (mul e1 (const u64 10))) e2)))
 
   ;; ------------------------------------------------------------------
   ;; Header block
@@ -134,9 +164,7 @@
                      (field voff (const u64 0)) (field vlen (const u64 0)))))
       (do))
     (let vs (call scan_ows buf (add ne (const u64 1))))
-    ;; Value run scanned from line start: name, colon and leading OWS are
-    ;; valid value bytes, same result as scanning from vs.
-    (let ve (call scan_value buf p))
+    (let ve (call scan_value buf vs))
     (let cr (call crlf_at buf ve))
     (if (eq cr (const i64 1))
       (do (return (make one_header
@@ -164,8 +192,41 @@
   (type struct header_block
     (field kind i64)   ;; 0 partial, 1 done, 2 invalid
     (field pos u64)
-    (field count u64))
+    (field count u64)
+    (field err i64)
+    (field cl_present bool)
+    (field cl_val u64)
+    (field te_present bool)
+    (field te_chunked bool)
+    (field hosts u64))
 
+  (fn make_header_block
+    (inline)
+    (params (k i64) (p u64) (c u64) (er i64) (cp bool) (cv u64) (tp bool) (tc bool) (hs u64))
+    (ret header_block)
+    (effects)
+    (return (make header_block
+              (field kind k) (field pos p) (field count c) (field err er)
+              (field cl_present cp) (field cl_val cv)
+              (field te_present tp) (field te_chunked tc) (field hosts hs))))
+
+  (fn name_all_tchar
+    (params (buf string) (off u64) (len u64))
+    (ret bool)
+    (effects)
+    (let i (const u64 0))
+    (while (lt i len)
+      (do
+        (if (not (call is_tchar (str.byte_at buf (add off i))))
+          (do (return (const bool false)))
+          (do))
+        (set i (add i (const u64 1)))))
+    (return (const bool true)))
+
+  ;; Parses the field-line block and folds the framing-relevant fields
+  ;; (Content-Length, Transfer-Encoding, Host) in the same pass.  Common
+  ;; header lines are handled from one 16-byte SIMD load; unusual shapes
+  ;; fall back to parse_one_header.
   (fn parse_headers_block
     (params (buf string) (pos u64) (max_headers u64) (hdrs i64))
     (ret header_block)
@@ -175,68 +236,169 @@
     (let cnt (const u64 0))
     (let done (const bool false))
     (let endp (const u64 0))
+    (let ferr (const i64 0))
+    (let cl_present (const bool false))
+    (let cl_val (const u64 0))
+    (let te_present (const bool false))
+    (let te_chunked (const bool false))
+    (let hosts (const u64 0))
     (while (not done)
       (do
         (if (ge p n)
-          (do (return (make header_block
-                         (field kind (const i64 0))
-                         (field pos (const u64 0))
-                         (field count cnt))))
+          (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
           (do))
         (let first (str.byte_at buf p))
         (if (eq first (const u8 13))
           (do
-            (let cr (call crlf_at buf p))
-            (if (eq cr (const i64 1))
-              (do (return (make header_block
-                             (field kind (const i64 0))
-                             (field pos (const u64 0))
-                             (field count cnt))))
+            (let cr0 (call crlf_at buf p))
+            (if (eq cr0 (const i64 1))
+              (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
-            (if (eq cr (const i64 0))
-              (do (return (make header_block
-                             (field kind (const i64 2))
-                             (field pos (const u64 0))
-                             (field count cnt))))
+            (if (eq cr0 (const i64 0))
+              (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
             (set endp (add p (const u64 2)))
             (set done (const bool true)))
           (do
             (if (eq cnt max_headers)
-              (do (return (make header_block
-                             (field kind (const i64 2))
-                             (field pos (const u64 0))
-                             (field count cnt))))
+              (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
-            (let h (call parse_one_header buf p))
-            (let hk (get h kind))
-            (let hn (get h next))
-            (let hno (get h noff))
-            (let hnl (get h nlen))
-            (let hvo (get h voff))
-            (let hvl (get h vlen))
-            (drop h)
-            (if (ne hk (const i64 1))
-              (do (return (make header_block
-                             (field kind hk)
-                             (field pos (const u64 0))
-                             (field count cnt))))
+            (let got (const bool false))
+            (let hkind (const i64 1))
+            (let hn (const u64 0))
+            (let hno (const u64 0))
+            (let hnl (const u64 0))
+            (let hvo (const u64 0))
+            (let hvl (const u64 0))
+            (if (le (add p (const u64 16)) n)
+              (do
+                (let x (simd.load_str16 buf p))
+                (let tbad (call mask_token_fast_bad x))
+                (if (ne tbad (const u32 0))
+                  (do
+                    (let coff (bit.ctz_u32 tbad))
+                    (let cbyte (str.byte_at buf (add p (cast wrap u64 coff))))
+                    (if (eq cbyte (const u8 58))
+                      (do
+                        (if (eq coff (const u32 0))
+                          (do (return (call make_header_block (const i64 2) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+                          (do))
+                        (let bad (call mask_value_bad x))
+                        (let lineend (const u64 0))
+                        (if (ne bad (const u32 0))
+                          (do (set lineend (add p (cast wrap u64 (bit.ctz_u32 bad)))))
+                          (do
+                            (let ve (call scan_value buf (add p (const u64 16))))
+                            (if (ge ve n)
+                              (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+                              (do))
+                            (set lineend ve)))
+                        (if (ge lineend n)
+                          (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+                          (do))
+                        (if (eq (str.byte_at buf lineend) (const u8 13))
+                          (do
+                            (if (ge (add lineend (const u64 1)) n)
+                              (do (return (call make_header_block (const i64 0) (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
+                              (do))
+                            (if (eq (str.byte_at buf (add lineend (const u64 1))) (const u8 10))
+                              (do
+                                (let voff (call scan_ows buf (add (add p (cast wrap u64 coff)) (const u64 1))))
+                                (let vend (call trim_ows_end buf voff lineend))
+                                (set got (const bool true))
+                                (set hno p)
+                                (set hnl (cast wrap u64 coff))
+                                (set hvo voff)
+                                (set hvl (sub vend voff))
+                                (set hn (add lineend (const u64 2))))
+                              (do)))
+                          (do)))
+                      (do)))
+                  (do)))
+              (do))
+
+            (if (not got)
+              (do
+                (let oh (call parse_one_header buf p))
+                (set hkind (get oh kind))
+                (set hn (get oh next))
+                (set hno (get oh noff))
+                (set hnl (get oh nlen))
+                (set hvo (get oh voff))
+                (set hvl (get oh vlen))
+                (drop oh))
+              (do))
+            (if (ne hkind (const i64 1))
+              (do (return (call make_header_block hkind (const u64 0) cnt ferr cl_present cl_val te_present te_chunked hosts)))
               (do))
             (let app_ok (vec.append_u32_4 hdrs
               (cast wrap u32 hno)
               (cast wrap u32 hnl)
               (cast wrap u32 hvo)
               (cast wrap u32 hvl)))
+            (drop app_ok)
+            (if (eq ferr (const i64 0))
+              (do
+                (if (eq hnl (const u64 14))
+                  (do
+                    (if (eq (bor first (const u8 32)) (const u8 99))
+                      (do
+                        (if (call ci_eq buf hno hnl "content-length")
+                          (do
+                            (let cv (call parse_cl_value buf hvo hvl))
+                            (if (eq cv (const u64 18446744073709551615))
+                              (do (set ferr (const i64 9)))
+                              (do
+                                (if (and cl_present (ne cl_val cv))
+                                  (do (set ferr (const i64 9)))
+                                  (do
+                                    (set cl_present (const bool true))
+                                    (set cl_val cv))))))
+                          (do
+                            (if (call ci_eq_dash buf hno hnl "content-length")
+                              (do (set ferr (const i64 9)))
+                              (do)))))
+                      (do)))
+                  (do))
+                (if (eq hnl (const u64 17))
+                  (do
+                    (if (eq (bor first (const u8 32)) (const u8 116))
+                      (do
+                        (if (call ci_eq buf hno hnl "transfer-encoding")
+                          (do
+                            (if te_present
+                              (do (set ferr (const i64 10)))
+                              (do
+                                (let tv (str.slice buf hvo hvl))
+                                (let tr (call parse_te_list tv))
+                                (if (eq tr (const u64 0))
+                                  (do (set ferr (const i64 10)))
+                                  (do
+                                    (set te_present (const bool true))
+                                    (set te_chunked (eq tr (const u64 2))))))))
+                          (do
+                            (if (call ci_eq_dash buf hno hnl "transfer-encoding")
+                              (do (set ferr (const i64 10)))
+                              (do)))))
+                      (do)))
+                  (do))
+                (if (eq hnl (const u64 4))
+                  (do
+                    (if (eq (bor first (const u8 32)) (const u8 104))
+                      (do
+                        (let w (bor (str.load_u32_le buf hno) (const u32 538976288)))
+                        (if (eq w (const u32 1953722216))
+                          (do
+                            (if (lt hosts (const u64 2))
+                              (do (set hosts (add hosts (const u64 1))))
+                              (do)))
+                          (do)))
+                      (do)))
+                  (do)))
+              (do))
             (set cnt (add cnt (const u64 1)))
             (set p hn)))))
-    (return (make header_block
-              (field kind (const i64 1))
-              (field pos endp)
-              (field count cnt))))
-
-  ;; ------------------------------------------------------------------
-  ;; Framing fields
-  ;; ------------------------------------------------------------------
+    (return (call make_header_block (const i64 1) endp cnt ferr cl_present cl_val te_present te_chunked hosts)))
 
   (fn parse_cl_value
     (params (buf string) (off u64) (len u64))
@@ -399,17 +561,9 @@
               (field len l_v))))
 
   (fn request_framing
-    (params (buf string) (hdrs i64) (count u64) (minor u64))
+    (params (ferr i64) (fclp bool) (fclv u64) (ftep bool) (ftec bool) (fhosts u64) (minor u64))
     (ret frame_out)
-    (effects alloc)
-    (let fo (call scan_fields buf hdrs count))
-    (let ferr (get fo err))
-    (let fclp (get fo cl_present))
-    (let fclv (get fo cl_val))
-    (let ftep (get fo te_present))
-    (let ftec (get fo te_chunked))
-    (let fhosts (get fo hosts))
-    (drop fo)
+    (effects)
     (if (ne ferr (const i64 0))
       (do (return (call make_frame_out ferr (const u64 0) (const u64 0))))
       (do))
@@ -435,16 +589,9 @@
     (return (call make_frame_out (const i64 0) (const u64 0) (const u64 0))))
 
   (fn response_framing
-    (params (buf string) (hdrs i64) (count u64) (minor u64) (status u64) (head bool) (connect bool))
+    (params (ferr i64) (fclp bool) (fclv u64) (ftep bool) (ftec bool) (minor u64) (status u64) (head bool) (connect bool))
     (ret frame_out)
-    (effects alloc)
-    (let fo (call scan_fields buf hdrs count))
-    (let ferr (get fo err))
-    (let fclp (get fo cl_present))
-    (let fclv (get fo cl_val))
-    (let ftep (get fo te_present))
-    (let ftec (get fo te_chunked))
-    (drop fo)
+    (effects)
     (if (ne ferr (const i64 0))
       (do (return (call make_frame_out ferr (const u64 0) (const u64 0))))
       (do))
@@ -577,7 +724,7 @@
           (do (return (const i64 5)))
           (do)))
       (do))
-    (let me (call scan_token buf s))
+    (let me (call scan_method buf s))
     (if (or (eq me s)
             (or (ge me n) (ne (str.byte_at buf me) (const u8 32))))
       (do (return (const i64 1)))
@@ -728,11 +875,17 @@
       (do))
     (let hpos (add hstart (const u64 2)))
 
-    ;; headers
+    ;; headers + folded framing fields
     (let hb (call parse_headers_block buf hpos max_headers hdrs))
     (let hkind (get hb kind))
     (let hend (get hb pos))
     (let hcnt (get hb count))
+    (let hferr (get hb err))
+    (let hclp (get hb cl_present))
+    (let hclv (get hb cl_val))
+    (let htep (get hb te_present))
+    (let htec (get hb te_chunked))
+    (let hhosts (get hb hosts))
     (drop hb)
     (if (eq hkind (const i64 0))
       (do (return (call partial_result)))
@@ -742,7 +895,7 @@
       (do))
 
     ;; framing
-    (let fo (call request_framing buf hdrs hcnt ver))
+    (let fo (call request_framing hferr hclp hclv htep htec hhosts ver))
     (let ferr (get fo err))
     (let fkind (get fo kind))
     (let flen (get fo len))
@@ -814,6 +967,11 @@
     (let hkind (get hb kind))
     (let hend (get hb pos))
     (let hcnt (get hb count))
+    (let hferr (get hb err))
+    (let hclp (get hb cl_present))
+    (let hclv (get hb cl_val))
+    (let htep (get hb te_present))
+    (let htec (get hb te_chunked))
     (drop hb)
     (if (eq hkind (const i64 0))
       (do (return (call partial_result)))
@@ -822,7 +980,7 @@
       (do (return (call error_result (call diagnose_response buf max_headers))))
       (do))
 
-    (let fo (call response_framing buf hdrs hcnt ver code head connect))
+    (let fo (call response_framing hferr hclp hclv htep htec ver code head connect))
     (let ferr (get fo err))
     (let fkind (get fo kind))
     (let flen (get fo len))
