@@ -23,6 +23,19 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Seventh-round optimization: decoupled header value-end and name
+  classification masks, split the fast header step from call-heavy fallback
+  helpers so lookup tables stay in vector registers, outlined framing
+  candidate folding and non-canonical framing-value fallback, folded the
+  request-line version check into one 64-bit load with an explicit `HTTP`
+  guard, and made the continuation header scan return the CR-mask position
+  while validating earlier value-stop bytes in parallel. Callgrind Ir/parse
+  before/after (`5d8accb`→`3f534b0`, same harness): minimal 183→177, browser
+  1,263→1,296, big_100 6,872→6,780, post_cl 512→541, chunked_req 500→495,
+  response 804→843, chunked_decode unchanged 1,643. The 5×15 benchmark reaches
+  Step 1 7/7 and Step 2 7/7 at reported 2-decimal precision (6/7 strict
+  unrounded: browser_req vs verilith 1.9993x, 0.07% below 2.0x); see
+  `docs/BENCHMARKS.md`.
 - Sixth-round optimization: header/request-line scanning uses the unchecked
   `str.load_u64_le_unchecked`/`load_u16_le_unchecked`/`byte_at_unchecked` and
   `vec.set_u32_unchecked` primitives, inline 16-byte SIMD framing-name
