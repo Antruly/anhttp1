@@ -19,7 +19,7 @@
     (only parse_request_with_impl parse_response_impl))
 
   (fn parse_request
-    (doc "Parse a request head from buf into hdrs (std.vec u32 spans, 4 per header).")
+    (doc "Parse a request head from buf into hdrs (std.vec u32 line-start offsets, 1 per header).")
     (params (buf string) (hdrs i64))
     (ret parse_result)
     (effects alloc)

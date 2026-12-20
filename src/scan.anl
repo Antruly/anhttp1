@@ -250,6 +250,7 @@
     (return (call scan_token_slow b p)))
 
   (fn scan_target
+    (inline)
     (params (b string) (i u64))
     (ret u64)
     (effects)

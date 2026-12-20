@@ -173,9 +173,9 @@
 
   ;; ------------------------------------------------------------------
   ;; Header span table accessors
-  ;; Layout in the caller's std.vec: 4 x u32 per header
-  ;;   [name_off, name_len, value_off, value_len]
-  ;; Offsets are byte offsets into the buffer the head was parsed from.
+  ;; Layout in the caller's std.vec: one u32 per header, the byte offset of
+  ;; the field line start in the parsed buffer.  Name and value offsets/lengths
+  ;; are derived by scanning the validated line.
   ;; ------------------------------------------------------------------
 
   (fn header_count
@@ -183,40 +183,87 @@
     (params (hdrs i64))
     (ret u64)
     (effects alloc)
-    (return (shr (vec.len_u32 hdrs) (const u64 2))))
+    (return (vec.len_u32 hdrs)))
+
+  (fn header_line_off
+    (inline)
+    (params (hdrs i64) (i u64))
+    (ret u64)
+    (effects alloc)
+    (return (cast wrap u64 (vec.get_u32 hdrs i (const u32 0)))))
 
   (fn header_name_off
     (inline)
     (params (hdrs i64) (i u64))
     (ret u64)
     (effects alloc)
-    (let b (shl i (const u64 2)))
-    (return (cast wrap u64 (vec.get_u32 hdrs b (const u32 0)))))
+    (return (call header_line_off hdrs i)))
 
   (fn header_name_len
     (inline)
-    (params (hdrs i64) (i u64))
+    (params (buf string) (hdrs i64) (i u64))
     (ret u64)
     (effects alloc)
-    (let b (add (shl i (const u64 2)) (const u64 1)))
-    (return (cast wrap u64 (vec.get_u32 hdrs b (const u32 0)))))
+    (let s (call header_line_off hdrs i))
+    (let n (str.len buf))
+    (let p s)
+    (let done (const bool false))
+    (while (and (lt p n) (not done))
+      (do
+        (let c (str.byte_at buf p))
+        (if (or (eq c (const u8 58)) (or (eq c (const u8 13)) (eq c (const u8 10))))
+          (do (set done (const bool true)))
+          (do (set p (add p (const u64 1)))))))
+    (return (sub p s)))
 
   (fn header_name
     (inline)
     (params (buf string) (hdrs i64) (i u64))
     (ret string)
     (effects alloc)
-    (let base (shl i (const u64 2)))
-    (let n (vec.get_u32 hdrs base (const u32 0)))
-    (let l (vec.get_u32 hdrs (add base (const u64 1)) (const u32 0)))
-    (return (str.slice buf (cast wrap u64 n) (cast wrap u64 l))))
+    (let s (call header_line_off hdrs i))
+    (return (str.slice buf s (call header_name_len buf hdrs i))))
+
+  (fn ows_byte
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (if (eq c (const u8 32)) (do (return (const bool true))) (do))
+    (return (eq c (const u8 9))))
 
   (fn header_value
     (inline)
     (params (buf string) (hdrs i64) (i u64))
     (ret string)
     (effects alloc)
-    (let base (shl i (const u64 2)))
-    (let n (vec.get_u32 hdrs (add base (const u64 2)) (const u32 0)))
-    (let l (vec.get_u32 hdrs (add base (const u64 3)) (const u32 0)))
-    (return (str.slice buf (cast wrap u64 n) (cast wrap u64 l)))))
+    (let n (str.len buf))
+    (let p (call header_line_off hdrs i))
+    (let colon (const bool false))
+    (let stop (const bool false))
+    (while (and (lt p n) (and (not colon) (not stop)))
+      (do
+        (let c (str.byte_at buf p))
+        (if (eq c (const u8 58))
+          (do (set colon (const bool true)))
+          (do
+            (if (or (eq c (const u8 13)) (eq c (const u8 10)))
+              (do (set stop (const bool true)))
+              (do (set p (add p (const u64 1)))))))))
+    (if (not colon)
+      (do (return ""))
+      (do))
+    (set p (add p (const u64 1)))
+    (while (and (lt p n) (call ows_byte (str.byte_at buf p)))
+      (do (set p (add p (const u64 1)))))
+    (let e p)
+    (let edone (const bool false))
+    (while (and (lt e n) (not edone))
+      (do
+        (let ec (str.byte_at buf e))
+        (if (or (eq ec (const u8 13)) (eq ec (const u8 10)))
+          (do (set edone (const bool true)))
+          (do (set e (add e (const u64 1)))))))
+    (while (and (gt e p) (call ows_byte (str.byte_at buf (sub e (const u64 1)))))
+      (do (set e (sub e (const u64 1)))))
+    (return (str.slice buf p (sub e p)))))
