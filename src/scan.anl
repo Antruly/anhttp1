@@ -153,15 +153,16 @@
 
   ;; Bits set for value stop bytes: C0 controls (including CR/LF and HTAB)
   ;; or DEL.  HTAB is valid in a value, so callers treat a tab stop by falling
-  ;; back to the general parser.
+  ;; back to the general parser.  Bytes >= 0x80 also stop and fall back so the
+  ;; two-sided unsigned range check lowers to three vector operations.
   (fn mask32_value_stop
     (inline)
     (params (x u8x32))
     (ret u32)
     (effects)
     (let lo (simd.lt x (simd.splat_u8_32 (const u32 32))))
-    (let del (simd.eq x (simd.splat_u8_32 (const u32 127))))
-    (return (simd.movemask (simd.or lo del))))
+    (let hi (simd.gt x (simd.splat_u8_32 (const u32 126))))
+    (return (simd.movemask (simd.or lo hi))))
 
   ;; Bits set for the common header-name subset: ASCII letters, digits, '-'.
   ;; Any other byte (including ':') is clear and handled by the caller.
@@ -262,7 +263,7 @@
       (do
         (while (and (not found) (le p (sub n (const u64 32))))
           (do
-            (let x (simd.load_str32 b p))
+            (let x (simd.load_str32_unchecked b p))
             (let m (call mask32_target_bad x))
             (if (ne m (const u32 0))
               (do
@@ -272,7 +273,7 @@
         (if (and (not found) (lt p n))
           (do
             (let q (sub n (const u64 32)))
-            (let xt (simd.load_str32 b q))
+            (let xt (simd.load_str32_unchecked b q))
             (let mt (call mask32_target_bad xt))
             (let sh (cast wrap u32 (sub p q)))
             (let smt (shr mt sh))
