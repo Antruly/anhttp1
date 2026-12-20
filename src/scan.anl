@@ -205,6 +205,13 @@
     (let hi (simd.gt x (simd.splat_u8_32 (const u32 126))))
     (return (simd.movemask (simd.or lo hi))))
 
+  (fn mask32_cr
+    (inline)
+    (params (x u8x32))
+    (ret u32)
+    (effects)
+    (return (simd.movemask (simd.eq x (simd.splat_u8_32 (const u32 13))))))
+
   (fn scan_token_slow
     (inline)
     (params (b string) (i u64))
