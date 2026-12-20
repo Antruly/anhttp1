@@ -428,6 +428,14 @@
       (do (return (const unit)))
       (do))
     (let k (const u64 0))
+    (while (le (add k (const u64 3)) m)
+      (do
+        (let v0 (vec.get_u32 buf (add src k) (const u32 0)))
+        (let v1 (vec.get_u32 buf (add src (add k (const u64 1))) (const u32 0)))
+        (let v2 (vec.get_u32 buf (add src (add k (const u64 2))) (const u32 0)))
+        (let sok3 (vec.set_u32_3 buf (add dst k) v0 v1 v2))
+        (drop sok3)
+        (set k (add k (const u64 3)))))
     (while (lt k m)
       (do
         (let vv (vec.get_u32 buf (add src k) (const u32 0)))
