@@ -18,7 +18,7 @@
           http1_set_lenient_mask http1_get_lenient_mask
           http1_set_limits http1_set_skip_body http1_set_connect_request
           http1_set_allow_ext_method http1_set_method
-          http1_feed http1_finish http1_pause http1_resume
+          http1_feed_consumed http1_finish http1_pause http1_resume
           http1_resume_after_upgrade http1_last_consumed
           http1_errno http1_error_reason http1_error_pos http1_error_pos_feed
           http1_error_stage http1_phase http1_pause_kind http1_type
@@ -26,7 +26,7 @@
           http1_upgrade http1_flags http1_content_length
           http1_should_keep_alive http1_message_needs_eof
           http1_event_count http1_event_cursor http1_event_next
-          http1_event_get http1_event_pop http1_event_buffer http1_event_buffer_into))
+          http1_event_get http1_event_pop http1_event_buffer http1_event_buffer_fast http1_event_buffer_slow))
   (import "hdefs.anl"
     (only errno_name evt_message_begin evt_method evt_url evt_status
           evt_protocol evt_version evt_header_field evt_header_value
@@ -1480,14 +1480,7 @@
     (if (gt len (call max_input_len))
       (do (return (const i64 -1)))
       (do))
-    (let r (call http1_feed parser data len))
-    (if (lt r (const i64 0))
-      (do (return r))
-      (do))
-    (if (not (ptr.is_null consumed))
-      (do (ptr.store consumed (call http1_last_consumed parser)))
-      (do))
-    (return r))
+    (return (call http1_feed_consumed parser data len consumed)))
 
   (fn anhttp1_stream_finish
     (doc "Signal EOF; returns 0, 14 (invalid EOF state), or -1.")
@@ -1585,7 +1578,11 @@
     (if (or (le parser (const i64 0))
             (or (ptr.is_null out_events) (ptr.is_null out_count)))
       (do (return (const i64 -1))) (do))
-    (if (call http1_event_buffer_into parser
+    (if (call http1_event_buffer_fast parser
+          (ptr.to_u64 out_events) (ptr.to_u64 out_count))
+      (do (return (const i64 0)))
+      (do))
+    (if (call http1_event_buffer_slow parser
           (ptr.to_u64 out_events) (ptr.to_u64 out_count))
       (do (return (const i64 0)))
       (do (return (const i64 -1)))))
