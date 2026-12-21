@@ -9,6 +9,18 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- C ABI shared library (`make lib` -> `build/libanhttp1.so`;
+  `include/anhttp1.h`, `src/capi.anl`) exporting 27 `anhttp1_` symbols:
+  opaque `anhttp1_parse_request` / `anhttp1_parse_response` result handles with
+  scalar and caller-buffer method/target/reason/header accessors (two-phase
+  size query, optional NUL), parse error names, one-shot
+  `anhttp1_chunked_decode`, and an incremental chunked decoder
+  (`anhttp1_chunked_new`/`_feed`/`_free`) with non-consuming size queries and
+  state restore on insufficient capacity. Inputs are copied into the result;
+  head-only partial/complete/error semantics, body framing notes and threading
+  requirements are documented in `docs/C_API.md`. Added `make lib`,
+  `make capi-smoke`, `make capi-test` (117 vectors via ctypes plus C11 smoke)
+  and `make bench-capi` (C ABI vs llhttp microbenchmark).
 - Repository rules and documentation aligned with the AnLang repositories:
   `README.md` / `README.zh-CN.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`,
   `SECURITY.md`, `GOVERNANCE.md`, `DISCLAIMER.md`, `AGENTS.md`,

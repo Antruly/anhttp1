@@ -66,6 +66,9 @@ make build                 # build/anhttp1 + build/logic_test (--cpu native)
 make test                  # logic, vectors, verilith diff, split, llhttp diff
 make build-bench           # pico (-O3 and -O3 -march=native), verilith, anhttp1
 make bench                 # 5-column alternating benchmark
+make lib                   # C ABI shared library build/libanhttp1.so (--shared)
+make capi-test             # C ABI ctypes + C11 smoke tests
+make bench-capi            # optional C ABI microbenchmark vs llhttp
 ```
 
 Toolchain overrides:
@@ -133,8 +136,9 @@ Function signatures:
 ```
 
 `hdrs` is a `std.vec` of `u32` created by the caller; it is cleared at the
-start of each parse and filled with four `u32` values per header
-`[name_off, name_len, value_off, value_len]`.
+start of each parse and filled with one field-line-start byte offset per
+header. `header_name`/`header_value` derive name and trimmed value spans from
+the validated line.
 
 `parse_result` fields: `status`, `err`, `method_off`, `method_len`, `target_off`,
 `target_len`, `reason_off`, `reason_len`, `minor_version`, `http_status`,
@@ -211,6 +215,23 @@ Two supported approaches:
    `stream_feed_response`, `stream_bytes`, `stream_free`) for arbitrary chunk
    splits with the same final verdict as one-shot parsing.
 
+### C ABI shared library
+
+`make lib` builds `build/libanhttp1.so` with `anlangc build --shared`. The
+wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 27 `anhttp1_`
+symbols: opaque result handles from `anhttp1_parse_request` /
+`anhttp1_parse_response`, scalar and caller-buffer accessors for method,
+target, reason and header spans (two-phase size query, optional NUL), parse
+error names, one-shot `anhttp1_chunked_decode`, and an incremental
+`anhttp1_chunked_new` / `_feed` / `_free` decoder. Input buffers are copied
+into the result handle; outputs go to caller buffers. The parser remains
+head-only: a complete result means the message head is complete, not that the
+body is present or valid — streaming adapters must handle Content-Length,
+chunked and close-delimited bodies separately. See
+[`docs/C_API.md`](docs/C_API.md) for the full API, ownership, body/partial
+semantics, libuvcpp-style integration notes, threading/runtime isolation and
+the C ABI microbenchmark.
+
 ## Compliance
 
 The functional baseline is **verilith-http 0.1.0 strict mode**; the
@@ -272,6 +293,8 @@ Strict unrounded median ratios: `minimal_get` 3.0102x/4.1845x, `browser_req` 2.2
   categories and RFC citations.
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — benchmark protocol, raw results,
   instruction-level analysis and known primitive gaps.
+- [`docs/C_API.md`](docs/C_API.md) — C ABI shared library API, ownership,
+  body/partial semantics, threading notes and microbenchmark.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GOVERNANCE.md`](GOVERNANCE.md),
   [`SECURITY.md`](SECURITY.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md),
   [`DISCLAIMER.md`](DISCLAIMER.md), [`AGENTS.md`](AGENTS.md),

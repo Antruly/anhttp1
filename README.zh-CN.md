@@ -55,6 +55,9 @@ make build                 # 构建 build/anhttp1 与 build/logic_test（--cpu n
 make test                  # logic、vectors、verilith 差分、split、llhttp 差分
 make build-bench           # pico（-O3 与 -O3 -march=native）、verilith、anhttp1
 make bench                 # 五列交替基准
+make lib                   # C ABI 共享库 build/libanhttp1.so（--shared）
+make capi-test             # C ABI ctypes + C11 smoke 测试
+make bench-capi            # 可选的 C ABI 微基准（对比 llhttp）
 ```
 
 工具链覆盖：
@@ -121,8 +124,9 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 ```
 
 `hdrs` 由调用方用 `(vec.new_u32 cap)` 创建，每次解析开头 `vec.clear_u32`；每条头
-写入 4 个 `u32`：`[name_off, name_len, value_off, value_len]`。访问器
-`header_name buf hdrs i` 与 `header_value buf hdrs i` 返回零拷贝 `str.slice` 视图。
+写入一个 `u32`：该字段行行首的字节偏移。访问器 `header_name buf hdrs i` 与
+`header_value buf hdrs i` 从已校验行派生名称与去除 OWS 的值，返回零拷贝
+`str.slice` 视图。
 
 `parse_result` 字段：`status`、`err`、`method_off`、`method_len`、`target_off`、
 `target_len`、`reason_off`、`reason_len`、`minor_version`、`http_status`、
@@ -193,6 +197,20 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 2. `src/stream.anl`：`stream_new`、`stream_feed_request`、`stream_feed_response`、
    `stream_bytes`、`stream_free`；任意切分后最终判定与一次性解析一致。
 
+### C ABI 共享库
+
+`make lib` 使用 `anlangc build --shared` 构建 `build/libanhttp1.so`；
+`src/capi.anl`（`(module anhttp1.capi)`）导出 27 个 `anhttp1_` 符号：
+`anhttp1_parse_request` / `anhttp1_parse_response` 返回不透明 result 句柄，
+提供 method/target/reason 与 header span 的标量/调用方缓冲访问器（两段式
+size query、可选 NUL）、解析错误文本、一次性 `anhttp1_chunked_decode`，以及
+增量 `anhttp1_chunked_new` / `_feed` / `_free` 解码器。输入会复制到 result
+句柄内部，输出只写入调用方缓冲。解析器仍只解析消息头：`complete` 表示头部
+完整，不表示 body 已到达或有效；流式适配层需按 body kind 另行处理
+Content-Length、chunked 与 close-delimited body。完整 API、所有权、
+partial/body 语义、libuvcpp 风格集成说明、线程/runtime 隔离与 C ABI 微基准见
+[`docs/C_API.md`](docs/C_API.md)。
+
 ## 合规性
 
 功能基准：**verilith-http 0.1.0 严格模式**；对拍基准：**llhttp 9.5.0 严格模式**。
@@ -247,6 +265,7 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 
 - [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md) — llhttp oracle 构建、白名单类别及 RFC 引用。
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) — 基准协议、完整结果、指令分析与原语缺口。
+- [`docs/C_API.md`](docs/C_API.md) — C ABI 共享库 API、所有权、body/partial 语义、线程说明与微基准。
 - [`CONTRIBUTING.md`](CONTRIBUTING.md)、[`GOVERNANCE.md`](GOVERNANCE.md)、
   [`SECURITY.md`](SECURITY.md)、[`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)、
   [`DISCLAIMER.md`](DISCLAIMER.md)、[`AGENTS.md`](AGENTS.md)、
