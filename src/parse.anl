@@ -1503,60 +1503,55 @@
     (return acc))
 
   (fn cl_fast
-    (inline)
     (params (buf string) (off u64) (len u64) (bn u64))
     (ret u64)
     (effects alloc)
     ;; Canonical Content-Length fast path: optional single SP, 1..8 digits.
     ;; Returns 18446744073709551614 when the shape is not canonical; the
-    ;; caller then uses parse_cl_value for full OWS handling.
+    ;; caller then uses parse_cl_value for full OWS handling.  The digit span
+    ;; is inside the header line, so 4/5-digit loads cannot overrun buf; the
+    ;; 8-byte masked-load path still checks its own window.
     (if (gt len (const u64 0))
       (do
-        (if (le (add off (add len (const u64 8))) bn)
+        (let first (str.byte_at_unchecked buf off))
+        (let lead (select (eq first (const u32 32)) (const u64 1) (const u64 0)))
+        (let l2 (sub len lead))
+        (let fstart (add off lead))
+        (if (eq l2 (const u64 4))
           (do
-            (let first (str.byte_at_unchecked buf off))
-            (let lead (select (eq first (const u32 32)) (const u64 1) (const u64 0)))
-            (let l2 (sub len lead))
-            (if (eq l2 (const u64 4))
+            (let w4 (str.load_u32_le_unchecked buf fstart))
+            (let z (bxor w4 (const u32 808464432)))
+            (if (eq (band (bor (add z (const u32 1987475062)) z) (const u32 2155905152)) (const u32 0))
               (do
-                (let fstart (add off lead))
-                (let w4 (str.load_u32_le_unchecked buf fstart))
-                (let ha (add w4 (const u32 1347440720)))
-                (let hb (sub (const u32 3115956665) w4))
-                (if (eq (band (band ha hb) (const u32 2155905152)) (const u32 2155905152))
+                (let pv (add (mul z (const u32 10)) (shr z (const u32 8))))
+                (let p0 (band pv (const u32 255)))
+                (let p2 (band (shr pv (const u32 16)) (const u32 255)))
+                (return (cast wrap u64 (add (mul p0 (const u32 100)) p2))))
+              (do)))
+          (do))
+        (if (eq l2 (const u64 5))
+          (do
+            (let w4b (str.load_u32_le_unchecked buf fstart))
+            (let zb (bxor w4b (const u32 808464432)))
+            (if (eq (band (bor (add zb (const u32 1987475062)) zb) (const u32 2155905152)) (const u32 0))
+              (do
+                (let c4 (str.byte_at_unchecked buf (add fstart (const u64 4))))
+                (let d4 (sub c4 (const u32 48)))
+                (if (le d4 (const u32 9))
                   (do
-                    (let dd (band w4 (const u32 252645135)))
-                    (let pv (add (mul dd (const u32 10)) (shr dd (const u32 8))))
-                    (let p0 (band pv (const u32 255)))
-                    (let p2 (band (shr pv (const u32 16)) (const u32 255)))
-                    (return (cast wrap u64 (add (mul p0 (const u32 100)) p2))))
+                    (let pvb (add (mul zb (const u32 10)) (shr zb (const u32 8))))
+                    (let p0b (band pvb (const u32 255)))
+                    (let p2b (band (shr pvb (const u32 16)) (const u32 255)))
+                    (let v4 (add (mul p0b (const u32 100)) p2b))
+                    (return (cast wrap u64 (add (mul v4 (const u32 10)) d4))))
                   (do)))
-              (do))
-            (if (eq l2 (const u64 5))
+              (do)))
+          (do))
+        (if (and (gt l2 (const u64 0)) (le l2 (const u64 8)))
+          (do
+            (if (le (add fstart (const u64 8)) bn)
               (do
-                (let fstart5 (add off lead))
-                (let w4b (str.load_u32_le_unchecked buf fstart5))
-                (let hab (add w4b (const u32 1347440720)))
-                (let hbb (sub (const u32 3115956665) w4b))
-                (if (eq (band (band hab hbb) (const u32 2155905152)) (const u32 2155905152))
-                  (do
-                    (let c4 (str.byte_at_unchecked buf (add fstart5 (const u64 4))))
-                    (let d4 (sub c4 (const u32 48)))
-                    (if (le d4 (const u32 9))
-                      (do
-                        (let ddb (band w4b (const u32 252645135)))
-                        (let pvb (add (mul ddb (const u32 10)) (shr ddb (const u32 8))))
-                        (let p0b (band pvb (const u32 255)))
-                        (let p2b (band (shr pvb (const u32 16)) (const u32 255)))
-                        (let v4 (add (mul p0b (const u32 100)) p2b))
-                        (return (cast wrap u64 (add (mul v4 (const u32 10)) d4))))
-                      (do)))
-                  (do)))
-              (do))
-            (if (and (gt l2 (const u64 0)) (le l2 (const u64 8)))
-              (do
-                (let fstartg (add off lead))
-                (let w (str.load_u64_le_unchecked buf fstartg))
+                (let w (str.load_u64_le_unchecked buf fstart))
                 (let m (shr (const u64 18446744073709551615)
                             (shl (sub (const u64 8) l2) (const u64 3))))
                 (let md (band w m))
