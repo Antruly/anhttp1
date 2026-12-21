@@ -83,6 +83,44 @@ remains unchanged and is covered by the split/logic tests.
   stayed consistent with shorter 7-round checks). The 75-sample median/min
   below is the reference run; minima and ratios are reported side by side.
 
+## Eighth-round results (5 × 15 alternating rounds, median / min ns per request)
+
+Eighth-round final results (`REPEATS=5 ROUNDS=15`, 75 samples per tool/message,
+`taskset -c 0`). The shared host was busy with unrelated background jobs during
+the run (load average ~6–7 on an 18-core machine); ratios are the comparison
+basis. Ratios in this table use medians.
+
+| Message | Bytes | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | Step 1 | Step 2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| minimal_get | 37 | 30.2 / 25.9 | 36.5 / 31.5 | 50.8 / 43.6 | 12.1 / 10.4 | 49.9 / 43.9 | 3050.4 | 3.01x | 4.18x | pass | pass |
+| browser_req | 1245 | 597.9 / 535.7 | 378.3 / 332.7 | 352.9 / 312.1 | 169.3 / 146.8 | 708.4 / 638.1 | 7352.6 | 2.23x | 2.08x | pass | pass |
+| big_100_headers | 7572 | 3212.1 / 2955.7 | 2076.6 / 1838.0 | 1948.1 / 1701.5 | 944.0 / 831.4 | 4515.7 / 3993.7 | 8021.5 | 2.20x | 2.06x | pass | pass |
+| post_cl | 1205 | 121.7 / 108.9 | 110.9 / 97.5 | 116.2 / 103.3 | 54.6 / 46.9 | 256.9 / 225.0 | 22061.0 | 2.03x | 2.13x | pass | pass |
+| chunked_req | 4404 | 120.6 / 110.1 | 118.4 / 104.8 | 127.7 / 111.1 | 48.3 / 41.3 | 253.3 / 218.1 | 91160.7 | 2.45x | 2.64x | pass | pass |
+| response_reason | 440 | 252.9 / 222.1 | 228.8 / 204.1 | 214.0 / 185.2 | 104.6 / 91.9 | 495.3 / 429.6 | 4207.3 | 2.19x | 2.05x | pass | pass |
+| chunked_decode_4k | 4229 | 297.0 / 263.5 | 294.6 / 253.7 | 710.0 / 635.3 | 131.6 / 115.4 | 161.3 / 122.8 | 32132.9 | 2.24x | 5.39x | pass | pass |
+
+Seventh-round medians for reference (`pico_native / anhttp1`, `verilith / anhttp1`):
+`minimal_get` 2.68x/3.85x, `browser_req` 2.16x/2.00x, `big_100_headers`
+2.23x/2.08x, `post_cl` 2.01x/2.12x, `chunked_req` 2.61x/2.82x,
+`response_reason` 2.23x/2.06x, `chunked_decode_4k` 2.26x/5.41x.
+
+Summary:
+
+- **Step 1** (≤ pico `-O3 -march=native` and ≤ verilith): **7/7 pass**.
+- **Step 2** (≤ 1/2 of both): **7/7 pass under strict unrounded median
+  comparisons**: `minimal_get` 3.0102x/4.1845x, `browser_req` 2.2340x/2.0840x,
+  `big_100_headers` 2.1999x/2.0638x, `post_cl` 2.0295x/2.1278x,
+  `chunked_req` 2.4515x/2.6433x, `response_reason` 2.1875x/2.0463x,
+  `chunked_decode_4k` 2.2382x/5.3944x. `browser_req` is above both 2.05x
+  margin targets; the narrowest margins are `post_cl` vs pico native
+  (2.0295x) and `response_reason` vs verilith (2.0463x). Under a
+  minimum-of-samples comparison, host noise moves some messages across the
+  threshold (`post_cl` vs verilith minimum 2.2028x; `response_reason` vs
+  verilith minimum 2.0166x; `big_100_headers` vs verilith minimum 2.0466x),
+  so ratio comparisons should use medians; the host load during this run also
+  shifted absolute nanoseconds relative to earlier rounds.
+
 ## Seventh-round results (5 × 15 alternating rounds, median / min ns per request)
 
 Seventh-round final results (`REPEATS=5 ROUNDS=15`, 75 samples per tool/message,
@@ -215,6 +253,36 @@ CR-driven continuation return:
 2. **No benchmark workload changes.** Message bytes, iteration counts,
    compile flags and the five-column alternating protocol are unchanged.
 
+## Eighth-round changes measured here
+
+The eighth round continues from `72dda59`:
+
+1. **Canonical Content-Length parse (`src/parse.anl`, `cl_fast`)**: the
+   canonical fast path is outlined (no longer inlined into the header-block
+   loop), validates 4- and 5-digit spans with an XOR-0x30 digit map and a
+   single high-bit range test, and extracts digits from the mapped nibbles.
+   Exact 4/5-digit spans lie inside the already validated field line, so the
+   upfront 8-byte bounds guard is only applied to the 1..3/6..8-digit
+   masked-load path. `parse_cl_value` keeps the full OWS/19-digit fallback.
+2. **Common framing fast paths (`src/parse.anl`, `request_framing`,
+   `response_framing`)**: requests with exactly one Host and canonical
+   Content-Length (`fl == 9`) return the length framing directly; responses
+   with Content-Length and no Transfer-Encoding, not HEAD/CONNECT, and a
+   200–299 status other than 204 return the length framing directly. All other
+   shapes keep the original checks.
+3. **No benchmark workload changes.** Message bytes, iteration counts,
+   compile flags and the five-column alternating protocol are unchanged.
+
+Paired alternating A/B checks on the anhttp1 native binary show `post_cl`
+about 5% faster than `72dda59` (both changes combined), `response_reason`
+about 1% faster, and `browser_req`/`big_100_headers` neutral within ~1%
+(host- and layout-sensitive). Several exploratory changes (inlining the
+candidate fold, moving continuation scans to a CR-first gate, simplifying the
+continuation to value-stop-only end detection, prefiltering candidate names in
+the hot loop, and deduplicating header-block call sites) were measured and
+rejected because they regressed paired A/B results or the long-line latency
+chain, even when they reduced instruction counts.
+
 ## Instruction-level analysis (callgrind)
 
 Counts are per parse (120 parses = 10 warmup + 110 timed for head messages;
@@ -263,6 +331,29 @@ smaller header messages trade a few instructions (candidate fallback checks
 and the extra continuation validation) for the same latency reduction and
 less inlined slow-path code; `browser_req` and the two 2.00x/2.01x threshold
 messages are sensitive to run-to-run noise.
+
+### Eighth-round instruction counts (callgrind)
+
+Counts are total executed instructions per parse (110 parse calls per target
+minus the empty-target harness baseline, divided by 110; includes the
+non-inlined `cl_fast` callee when called). "Before" is `72dda59`; "after" is
+the eighth-round source (`a593f16` + `ca3c00d`). The same `cg8` harness and
+`clang_o3.sh` wrapper were used for both sides.
+
+| Message | Before Ir/parse (`72dda59`) | After Ir/parse (eighth round) | Delta |
+| --- | ---: | ---: | ---: |
+| minimal_get | 173.3 | 174.7 | +0.78% |
+| browser_req | 1,260.3 | 1,271.7 | +0.90% |
+| big_100_headers | 6,747.3 | 6,847.7 | +1.49% |
+| post_cl | 495.3 | 491.7 | -0.74% |
+| chunked_req | 461.3 | 469.7 | +1.81% |
+| response_reason | 809.3 | 816.7 | +0.91% |
+| chunked_decode_4k | 1,485.6 | 1,486.9 | +0.09% |
+
+The instruction count is roughly flat: outlining `cl_fast` changes header-loop
+register allocation slightly on messages that never call it, while `post_cl`
+drops as expected. Wall-clock gains come mainly from shortened candidate/fold
+work and framing fast paths rather than a large Ir reduction.
 
 ### Why Step 2 was not reached in the sixth round
 

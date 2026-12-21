@@ -23,6 +23,21 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Eighth-round optimization: outlined the canonical Content-Length fast path
+  (`cl_fast`) with an XOR-0x30 digit map, exact 4/5-digit span bounds elision
+  and non-inlined callee, and added direct framing fast paths for requests
+  with exactly one Host plus Content-Length (`fl == 9`) and responses with
+  Content-Length, no Transfer-Encoding, not HEAD/CONNECT, and a 200–299 status
+  other than 204. Callgrind Ir/parse before/after (`72dda59`→`a593f16` +
+  `ca3c00d`, same harness): minimal 173.3→174.7, browser 1,260.3→1,271.7,
+  big_100 6,747.3→6,847.7, post_cl 495.3→491.7, chunked_req 461.3→469.7,
+  response 809.3→816.7, chunked_decode unchanged 1,485.6→1,486.9; paired A/B
+  checks show post_cl about 5% faster, response about 1% faster, browser and
+  big_100 neutral within ~1%. The 5×15 benchmark reaches Step 1 7/7 and strict
+  unrounded median Step 2 7/7 (`browser_req` 2.2340x pico native / 2.0840x
+  verilith; narrowest margins `post_cl` 2.0295x vs pico native and
+  `response_reason` 2.0463x vs verilith); the shared host was under unrelated
+  background load; see `docs/BENCHMARKS.md`.
 - Seventh-round optimization: decoupled header value-end and name
   classification masks, split the fast header step from call-heavy fallback
   helpers so lookup tables stay in vector registers, outlined framing

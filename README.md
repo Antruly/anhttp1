@@ -252,18 +252,18 @@ Summary table (median / min ns/request; `taskset -c 0`; 5 × 15 alternating
 rounds = 75 samples; update this table from the same run as `docs/BENCHMARKS.md`):
 
 <!-- BENCH_TABLE_START -->
-Values are median / min ns/request over 5 × 15 alternating rounds (75 samples per tool/message), `taskset -c 0`; compile flags are listed in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). This run had a quieter host than the sixth-round run (medians ~1.2x minima); see `docs/BENCHMARKS.md` for the seventh-round table, noise note and callgrind before/after counts.
+Values are median / min ns/request over 5 × 15 alternating rounds (75 samples per tool/message), `taskset -c 0`; compile flags are listed in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). This eighth-round run was on a shared host with unrelated background load (load average ~6–7); strict unrounded median Step 2 is 7/7 (`browser_req` 2.2340x pico native / 2.0840x verilith; narrowest margins `post_cl` 2.0295x vs pico native and `response_reason` 2.0463x vs verilith; see `docs/BENCHMARKS.md` for the noise note and callgrind counts).
 
 | Message | Bytes | pico -O3 ns | pico -O3 -march=native ns | verilith ns | anhttp1 --cpu native ns | anhttp1 --cpu baseline ns | anhttp1 MB/s | pico_native / anhttp1 | verilith / anhttp1 | Step 1 | Step 2 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
-| minimal_get | 37 | 33.3 / 26.7 | 38.3 / 32.6 | 55.0 / 45.6 | 14.3 / 11.6 | 54.3 / 45.2 | 2594.8 | 2.68x | 3.85x | pass | pass |
-| browser_req | 1245 | 664.1 / 538.3 | 413.5 / 342.2 | 382.8 / 321.3 | 191.5 / 161.0 | 794.7 / 642.2 | 6502.2 | 2.16x | 2.00x | pass | pass* |
-| big_100_headers | 7572 | 3721.8 / 2986.9 | 2265.5 / 1901.2 | 2119.4 / 1754.2 | 1016.8 / 835.8 | 5150.2 / 4073.4 | 7446.8 | 2.23x | 2.08x | pass | pass |
-| post_cl | 1205 | 132.6 / 107.5 | 120.1 / 99.4 | 126.5 / 104.0 | 59.6 / 49.9 | 284.9 / 230.3 | 20202.0 | 2.01x | 2.12x | pass | pass |
-| chunked_req | 4404 | 132.6 / 112.6 | 128.6 / 108.5 | 139.1 / 112.7 | 49.3 / 41.7 | 284.2 / 230.1 | 89242.8 | 2.61x | 2.82x | pass | pass |
-| response_reason | 440 | 274.5 / 237.7 | 250.9 / 208.6 | 232.3 / 190.5 | 112.5 / 93.8 | 555.5 / 440.6 | 3910.4 | 2.23x | 2.06x | pass | pass |
-| chunked_decode_4k | 4229 | 317.0 / 272.0 | 320.8 / 264.2 | 769.0 / 633.0 | 142.1 / 118.1 | 170.2 / 133.3 | 29768.2 | 2.26x | 5.41x | pass | pass |
-\*`browser_req` vs verilith is 1.9993x unrounded (191.5 ns vs 382.8 ns; minima 1.9957x), 0.07% below the strict 2.0x threshold; Step 2 is 6/7 under strict unrounded comparison and 7/7 at the printed 2-decimal precision (the other six messages are clearly above 2.0x; `post_cl` vs pico native is 2.0139x).
+| minimal_get | 37 | 30.2 / 25.9 | 36.5 / 31.5 | 50.8 / 43.6 | 12.1 / 10.4 | 49.9 / 43.9 | 3050.4 | 3.01x | 4.18x | pass | pass |
+| browser_req | 1245 | 597.9 / 535.7 | 378.3 / 332.7 | 352.9 / 312.1 | 169.3 / 146.8 | 708.4 / 638.1 | 7352.6 | 2.23x | 2.08x | pass | pass |
+| big_100_headers | 7572 | 3212.1 / 2955.7 | 2076.6 / 1838.0 | 1948.1 / 1701.5 | 944.0 / 831.4 | 4515.7 / 3993.7 | 8021.5 | 2.20x | 2.06x | pass | pass |
+| post_cl | 1205 | 121.7 / 108.9 | 110.9 / 97.5 | 116.2 / 103.3 | 54.6 / 46.9 | 256.9 / 225.0 | 22061.0 | 2.03x | 2.13x | pass | pass |
+| chunked_req | 4404 | 120.6 / 110.1 | 118.4 / 104.8 | 127.7 / 111.1 | 48.3 / 41.3 | 253.3 / 218.1 | 91160.7 | 2.45x | 2.64x | pass | pass |
+| response_reason | 440 | 252.9 / 222.1 | 228.8 / 204.1 | 214.0 / 185.2 | 104.6 / 91.9 | 495.3 / 429.6 | 4207.3 | 2.19x | 2.05x | pass | pass |
+| chunked_decode_4k | 4229 | 297.0 / 263.5 | 294.6 / 253.7 | 710.0 / 635.3 | 131.6 / 115.4 | 161.3 / 122.8 | 32132.9 | 2.24x | 5.39x | pass | pass |
+Strict unrounded median ratios: `minimal_get` 3.0102x/4.1845x, `browser_req` 2.2340x/2.0840x, `big_100_headers` 2.1999x/2.0638x, `post_cl` 2.0295x/2.1278x, `chunked_req` 2.4515x/2.6433x, `response_reason` 2.1875x/2.0463x, `chunked_decode_4k` 2.2382x/5.3944x (pico native / verilith). Step 2 is 7/7 under strict median comparison; minima are noisier on this host.
 <!-- BENCH_TABLE_END -->
 
 ## Documentation
@@ -282,11 +282,12 @@ Values are median / min ns/request over 5 × 15 alternating rounds (75 samples p
 
 Pre-1.0 and under active development. Parsing, framing, chunked decoding and
 the differential suites pass on Linux x86_64 with the pinned AnLang toolchain
-snapshot. Step 1 passes on all seven benchmark messages. Step 2 reaches 7/7
-at reported 2-decimal precision; under a strict unrounded comparison it is
-6/7 because `browser_req` vs verilith is 1.9993x (0.07% short of 2.0x, within
-run noise). Missing compiler primitives and the measurement caveats are
-documented in `docs/BENCHMARKS.md`.
+snapshot. Step 1 passes on all seven benchmark messages. Step 2 passes 7/7
+under strict unrounded median comparisons (`browser_req` 2.2340x pico native /
+2.0840x verilith; the narrowest margins are `post_cl` 2.0295x vs pico native
+and `response_reason` 2.0463x vs verilith; host noise affects absolute
+nanoseconds and sample minima). Missing compiler primitives and the
+measurement caveats are documented in `docs/BENCHMARKS.md`.
 
 ## License
 
