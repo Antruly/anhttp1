@@ -140,6 +140,140 @@ int main(void) {
     anhttp1_chunked_free(dec);
     anhttp1_chunked_free(0);
 
+    /* Reusable parser context. */
+    anhttp1_parser p = anhttp1_parser_new();
+    CHECK(p > 0, "parser new");
+    CHECK(anhttp1_parser_parse_request(p, (const uint8_t *)req, strlen(req),
+                                       100) == ANHTTP1_OK,
+          "parser parse request");
+    CHECK(anhttp1_parser_status(p) == ANHTTP1_STATUS_COMPLETE &&
+              anhttp1_parser_err(p) == ANHTTP1_PARSE_ERR_NONE &&
+              anhttp1_parser_method_len(p) == 4 &&
+              anhttp1_parser_target_len(p) == 3 &&
+              anhttp1_parser_body_kind(p) == ANHTTP1_BODY_LENGTH &&
+              anhttp1_parser_body_len(p) == 5 &&
+              anhttp1_parser_body_off(p) == anhttp1_parser_head_len(p) &&
+              anhttp1_parser_header_count(p) == 3,
+          "parser scalars");
+    CHECK(anhttp1_parser_method(p, out, sizeof(out), &n) == ANHTTP1_OK &&
+              n == 4 && memcmp(out, "POST", 4) == 0,
+          "parser copy method");
+    CHECK(anhttp1_parser_header_value(p, 2, out, sizeof(out), &n) ==
+                  ANHTTP1_OK &&
+              n == 5 && memcmp(out, "value", 5) == 0 && out[5] == '\0',
+          "parser copy header value");
+    memset(out, 0xAA, sizeof(out));
+    CHECK(anhttp1_parser_header_value(p, 2, out, 5, &n) == ANHTTP1_OK &&
+              n == 5 && memcmp(out, "value", 5) == 0 && out[5] == 0xAA,
+          "parser exact cap");
+    n = 99;
+    CHECK(anhttp1_parser_header_value(p, 2, NULL, 0, &n) ==
+                  ANHTTP1_ERR_BUFFER_TOO_SMALL &&
+              n == 5,
+          "parser size query");
+    CHECK(anhttp1_parser_header_value(p, 9, out, sizeof(out), &n) ==
+                  ANHTTP1_ERR_NO_HEADER &&
+              n == 0,
+          "parser header out of range");
+    /* Reuse with a shorter message; stale fields and headers must clear. */
+    static const char req2[] = "GET / HTTP/1.1\r\nHost: b\r\n\r\n";
+    CHECK(anhttp1_parser_parse_request(p, (const uint8_t *)req2,
+                                       strlen(req2), 100) == ANHTTP1_OK,
+          "parser parse second message");
+    CHECK(anhttp1_parser_status(p) == ANHTTP1_STATUS_COMPLETE &&
+              anhttp1_parser_header_count(p) == 1 &&
+              anhttp1_parser_body_kind(p) == ANHTTP1_BODY_EMPTY &&
+              anhttp1_parser_body_len(p) == 0 &&
+              anhttp1_parser_method_len(p) == 3 &&
+              anhttp1_parser_method(p, out, sizeof(out), &n) == ANHTTP1_OK &&
+              n == 3 && memcmp(out, "GET", 3) == 0,
+          "parser reuse");
+    CHECK(anhttp1_parser_header_name(p, 1, out, sizeof(out), &n) ==
+                  ANHTTP1_ERR_NO_HEADER &&
+              n == 0,
+          "parser stale header cleared");
+    /* Reset, partial, error and response paths. */
+    anhttp1_parser_reset(p);
+    CHECK(anhttp1_parser_status(p) == ANHTTP1_STATUS_PARTIAL &&
+              anhttp1_parser_head_len(p) == 0 &&
+              anhttp1_parser_header_count(p) == 0,
+          "parser reset");
+    CHECK(anhttp1_parser_parse_request(p, (const uint8_t *)"GET / HTTP/1.1\r\n",
+                                       16, 100) == ANHTTP1_OK &&
+              anhttp1_parser_status(p) == ANHTTP1_STATUS_PARTIAL,
+          "parser partial");
+    CHECK(anhttp1_parser_parse_request(
+              p, (const uint8_t *)"GET / HTTP/1.1\r\n\r\n", 18, 100) ==
+                  ANHTTP1_OK &&
+              anhttp1_parser_status(p) == ANHTTP1_STATUS_ERROR &&
+              anhttp1_parser_err(p) == ANHTTP1_PARSE_ERR_HOST &&
+              anhttp1_parser_head_len(p) == 0,
+          "parser error result");
+    CHECK(anhttp1_parser_parse_response(p, (const uint8_t *)resp, strlen(resp),
+                                        100, true, false) == ANHTTP1_OK &&
+              anhttp1_parser_status(p) == ANHTTP1_STATUS_COMPLETE &&
+              anhttp1_parser_http_status(p) == 200 &&
+              anhttp1_parser_body_kind(p) == ANHTTP1_BODY_EMPTY &&
+              anhttp1_parser_reason(p, out, sizeof(out), &n) == ANHTTP1_OK &&
+              n == 2 && memcmp(out, "OK", 2) == 0,
+          "parser HEAD response");
+    CHECK(anhttp1_parser_parse_request(p, (const uint8_t *)req, strlen(req),
+                                       100) == ANHTTP1_OK &&
+              anhttp1_parser_status(p) == ANHTTP1_STATUS_COMPLETE,
+          "parser third message");
+    CHECK(anhttp1_parser_parse_request(p, NULL, 4, 100) ==
+                  ANHTTP1_ERR_INVALID_ARGUMENT &&
+              anhttp1_parser_status(p) == ANHTTP1_STATUS_PARTIAL &&
+              anhttp1_parser_parse_request(p, NULL, 0, 100) == ANHTTP1_OK &&
+              anhttp1_parser_status(p) == ANHTTP1_STATUS_PARTIAL,
+          "parser invalid arg clears result");
+    CHECK(anhttp1_parser_parse_request(0, (const uint8_t *)req, strlen(req),
+                                       100) == ANHTTP1_ERR_INVALID_ARGUMENT &&
+              anhttp1_parser_status(0) == -1 &&
+              anhttp1_parser_err(-1) == -1 &&
+              anhttp1_parser_head_len(0) == 0 &&
+              anhttp1_parser_method(0, out, sizeof(out), &n) ==
+                  ANHTTP1_ERR_INVALID_ARGUMENT,
+          "parser invalid handle sentinels");
+    /* Scalar snapshot struct and combined parse+info entry points. */
+    anhttp1_result_info info;
+    memset(&info, 0, sizeof(info));
+    CHECK(anhttp1_parser_parse_request_info(p, (const uint8_t *)req,
+                                            strlen(req), 100, &info) ==
+                  ANHTTP1_OK &&
+              info.status == ANHTTP1_STATUS_COMPLETE &&
+              info.err == ANHTTP1_PARSE_ERR_NONE &&
+              info.method_len == 4 && info.target_len == 3 &&
+              info.body_kind == ANHTTP1_BODY_LENGTH && info.body_len == 5 &&
+              info.header_count == 3 && info.head_len > 0 &&
+              info.body_off == info.head_len,
+          "parser parse_request_info");
+    memset(&info, 0xAA, sizeof(info));
+    CHECK(anhttp1_parser_parse_response_info(
+              p, (const uint8_t *)resp, strlen(resp), 100, true, false,
+              &info) == ANHTTP1_OK &&
+              info.status == ANHTTP1_STATUS_COMPLETE &&
+              info.http_status == 200 &&
+              info.body_kind == ANHTTP1_BODY_EMPTY && info.reason_len == 2,
+          "parser parse_response_info");
+    CHECK(anhttp1_parser_info(p, &info) == ANHTTP1_OK &&
+              info.http_status == 200 && info.reason_len == 2,
+          "parser info snapshot");
+    CHECK(anhttp1_parser_parse_request_info(p, (const uint8_t *)req,
+                                            strlen(req), 100, NULL) ==
+                  ANHTTP1_ERR_INVALID_ARGUMENT &&
+              anhttp1_parser_info(p, NULL) == ANHTTP1_ERR_INVALID_ARGUMENT &&
+              anhttp1_parser_info(0, &info) == ANHTTP1_ERR_INVALID_ARGUMENT,
+          "parser info invalid args");
+    anhttp1_parser_reset(p);
+    CHECK(anhttp1_parser_info(p, &info) == ANHTTP1_OK &&
+              info.status == ANHTTP1_STATUS_PARTIAL &&
+              info.body_off == 0 && info.header_count == 0,
+          "parser info after reset");
+    anhttp1_parser_reset(0);
+    anhttp1_parser_free(0);
+    anhttp1_parser_free(p);
+
     anhttp1_result_free(h);
     printf("capi_c_smoke: %d checks PASS\n", checks);
     return 0;

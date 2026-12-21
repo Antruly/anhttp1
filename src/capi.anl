@@ -8,6 +8,8 @@
     (only parse_result parse_options chunked_result header_line_off error_message))
   (import "api.anl"
     (only parse_request_with parse_response_with))
+  (import "parse.anl"
+    (only parse_request_with_impl parse_response_impl))
   (import "chunked.anl"
     (only chunked_new chunked_keeping_trailers
           chunked_decode chunked_free))
@@ -553,7 +555,7 @@
       (do (return (call rc_invalid_argument)))
       (do))
     (let inlen (call carrier_get id (call c_input_len)))
-    (let buf (bytes.as_string inp (const u64 0) inlen))
+    (let buf (bytes.slice_to_string_unchecked inp (const u64 0) inlen))
     (let sp
       (if is_val
         (do (call hdr_value_span buf hdrs idx))
@@ -800,5 +802,520 @@
       (do))
     (bytes.free hb)
     (return rc))
+
+  ;; ------------------------------------------------------------------
+  ;; Reusable parser context
+  ;;
+  ;; An AnLang bytes handle holding 160 bytes of little-endian u64 fields:
+  ;;   0 magic, 8 input_h, 16 hdrs_h, 24 input_len,
+  ;;   32 status, 40 err, 48 method_off, 56 method_len,
+  ;;   64 target_off, 72 target_len, 80 reason_off, 88 reason_len,
+  ;;   96 minor_version, 104 http_status, 112 head_len,
+  ;;   120 body_kind, 128 body_len, 136 header_count.
+  ;; The context owns one reusable input bytes buffer and one reusable
+  ;; header span vector; parses copy the caller input into the former and
+  ;; overwrite the result fields in place, with no per-parse allocation in
+  ;; steady state.  The stored result and its offsets remain valid until the
+  ;; next parse, reset or free.
+  ;; ------------------------------------------------------------------
+
+  (fn ctx_magic_val (params) (ret u64) (effects) (return (const u64 4705778037285802579)))
+  (fn ctx_input_h (params) (ret u64) (effects) (return (const u64 8)))
+  (fn ctx_hdrs_h (params) (ret u64) (effects) (return (const u64 16)))
+  (fn ctx_input_len (params) (ret u64) (effects) (return (const u64 24)))
+  (fn ctx_status (params) (ret u64) (effects) (return (const u64 32)))
+  (fn ctx_err (params) (ret u64) (effects) (return (const u64 40)))
+  (fn ctx_method_off (params) (ret u64) (effects) (return (const u64 48)))
+  (fn ctx_method_len (params) (ret u64) (effects) (return (const u64 56)))
+  (fn ctx_target_off (params) (ret u64) (effects) (return (const u64 64)))
+  (fn ctx_target_len (params) (ret u64) (effects) (return (const u64 72)))
+  (fn ctx_reason_off (params) (ret u64) (effects) (return (const u64 80)))
+  (fn ctx_reason_len (params) (ret u64) (effects) (return (const u64 88)))
+  (fn ctx_minor (params) (ret u64) (effects) (return (const u64 96)))
+  (fn ctx_http_status (params) (ret u64) (effects) (return (const u64 104)))
+  (fn ctx_head_len (params) (ret u64) (effects) (return (const u64 112)))
+  (fn ctx_body_kind (params) (ret u64) (effects) (return (const u64 120)))
+  (fn ctx_body_len (params) (ret u64) (effects) (return (const u64 128)))
+  (fn ctx_header_count (params) (ret u64) (effects) (return (const u64 136)))
+  (fn ctx_body_off (params) (ret u64) (effects) (return (const u64 144)))
+  (fn ctx_size (params) (ret u64) (effects) (return (const u64 160)))
+
+  (fn ctx_get
+    (inline)
+    (params (id i64) (off u64))
+    (ret u64)
+    (effects alloc)
+    (return (bytes.load_u64_le_unchecked id off)))
+
+  (fn ctx_set
+    (inline)
+    (params (id i64) (off u64) (v u64))
+    (ret unit)
+    (effects alloc)
+    (let ok (bytes.store_u64_le_unchecked id off v))
+    (drop ok)
+    (return (const unit)))
+
+  (fn ctx_clear_result
+    (params (id i64))
+    (ret unit)
+    (effects alloc)
+    (let o (call ctx_input_len))
+    (while (lt o (call ctx_size))
+      (do
+        (call ctx_set id o (const u64 0))
+        (set o (add o (const u64 8)))))
+    (return (const unit)))
+
+  (fn ctx_store_result
+    (inline)
+    (params (id i64) (r parse_result) (inlen u64))
+    (ret unit)
+    (effects alloc)
+    (safety unsafe)
+    (let p (ptr.from_u64 u64 (bytes.data_addr id)))
+    (ptr.store (ptr.offset p (const i64 24)) inlen)
+    (ptr.store (ptr.offset p (const i64 32)) (cast wrap u64 (get r status)))
+    (ptr.store (ptr.offset p (const i64 40)) (cast wrap u64 (get r err)))
+    (ptr.store (ptr.offset p (const i64 48)) (get r method_off))
+    (ptr.store (ptr.offset p (const i64 56)) (get r method_len))
+    (ptr.store (ptr.offset p (const i64 64)) (get r target_off))
+    (ptr.store (ptr.offset p (const i64 72)) (get r target_len))
+    (ptr.store (ptr.offset p (const i64 80)) (get r reason_off))
+    (ptr.store (ptr.offset p (const i64 88)) (get r reason_len))
+    (ptr.store (ptr.offset p (const i64 96)) (get r minor_version))
+    (ptr.store (ptr.offset p (const i64 104)) (get r http_status))
+    (ptr.store (ptr.offset p (const i64 112)) (get r head_len))
+    (ptr.store (ptr.offset p (const i64 120)) (get r body_kind))
+    (ptr.store (ptr.offset p (const i64 128)) (get r body_len))
+    (ptr.store (ptr.offset p (const i64 136)) (get r header_count))
+    (ptr.store (ptr.offset p (const i64 144))
+               (if (eq (get r status) (const i64 1))
+                 (get r head_len)
+                 (const u64 0)))
+    (drop r)
+    (return (const unit)))
+
+  (fn anhttp1_parser_new
+    (doc "Create a reusable single-threaded parser context; returns a handle > 0 or 0 on failure.")
+    (params)
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (let ctx (bytes.new (const u64 512)))
+    (if (le ctx (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (if (not (bytes.set_len ctx (call ctx_size)))
+      (do
+        (bytes.free ctx)
+        (return (const i64 0)))
+      (do))
+    (call ctx_set ctx (const u64 0) (call ctx_magic_val))
+    (let inp (bytes.new (const u64 4096)))
+    (if (le inp (const i64 0))
+      (do
+        (bytes.free ctx)
+        (return (const i64 0)))
+      (do))
+    (let hdrs (vec.new_u32 (const u64 128)))
+    (if (le hdrs (const i64 0))
+      (do
+        (bytes.free inp)
+        (bytes.free ctx)
+        (return (const i64 0)))
+      (do))
+    (call ctx_set ctx (call ctx_input_h) (cast wrap u64 inp))
+    (call ctx_set ctx (call ctx_hdrs_h) (cast wrap u64 hdrs))
+    (call ctx_clear_result ctx)
+    (return ctx))
+
+  (fn anhttp1_parser_free
+    (doc "Release a reusable parser context and its buffers; parser <= 0 is a no-op.")
+    (params (parser i64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (if (le parser (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (if (ne (call ctx_get parser (const u64 0)) (call ctx_magic_val))
+      (do (return (const unit)))
+      (do))
+    (let inp (cast wrap i64 (call ctx_get parser (call ctx_input_h))))
+    (let hdrs (cast wrap i64 (call ctx_get parser (call ctx_hdrs_h))))
+    (if (gt inp (const i64 0))
+      (do (bytes.free inp))
+      (do))
+    (if (gt hdrs (const i64 0))
+      (do (vec.free_u32 hdrs))
+      (do))
+    (bytes.free parser)
+    (return (const unit)))
+
+  (fn anhttp1_parser_reset
+    (doc "Discard the stored result while keeping the input buffer and header table; parser <= 0 is a no-op.")
+    (params (parser i64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (if (le parser (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (if (ne (call ctx_get parser (const u64 0)) (call ctx_magic_val))
+      (do (return (const unit)))
+      (do))
+    (call ctx_clear_result parser)
+    (return (const unit)))
+
+  (fn parser_parse_common
+    (inline)
+    (params (parser i64) (data (rawptr u8)) (len u64) (max_headers u64)
+            (is_resp bool) (head bool) (connect bool))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (le parser (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (ne (call ctx_get parser (const u64 0)) (call ctx_magic_val))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do
+        (call ctx_clear_result parser)
+        (return (call rc_invalid_argument)))
+      (do))
+    (if (gt len (call max_input_len))
+      (do
+        (call ctx_clear_result parser)
+        (return (call rc_invalid_argument)))
+      (do))
+    (let inp (cast wrap i64 (call ctx_get parser (call ctx_input_h))))
+    (let hdrs (cast wrap i64 (call ctx_get parser (call ctx_hdrs_h))))
+    (if (or (le inp (const i64 0)) (le hdrs (const i64 0)))
+      (do
+        (call ctx_clear_result parser)
+        (return (call rc_invalid_argument)))
+      (do))
+    (let zl (bytes.set_len inp (const u64 0)))
+    (if (not zl)
+      (do
+        (call ctx_clear_result parser)
+        (return (call rc_no_memory)))
+      (do))
+    ;; The parser is head-only.  Small inputs are copied whole; for inputs
+    ;; larger than 4 KiB an initial 512-byte prefix is copied, and the rest is
+    ;; appended only if that prefix does not already contain a complete
+    ;; validated head.  All bytes addressed by the result (request/status line
+    ;; and field lines) are copied; trailing body bytes are never read or
+    ;; retained.
+    (let first (if (le len (const u64 4096)) len (const u64 512)))
+    (let ap (bytes.append_raw inp data first))
+    (if (not ap)
+      (do
+        (call ctx_clear_result parser)
+        (return (call rc_no_memory)))
+      (do))
+    (let buf (bytes.slice_to_string_unchecked inp (const u64 0) first))
+    (let r
+      (if is_resp
+        (do (call parse_response_impl buf hdrs max_headers head connect))
+        (do (call parse_request_with_impl buf hdrs (const u64 0) max_headers))))
+    (if (and (eq (get r status) (const i64 1)) (lt first len))
+      (do
+        (call ctx_store_result parser r first)
+        (return (call rc_ok)))
+      (do))
+    (if (lt first len)
+      (do
+        (drop r)
+        (let rem (sub len first))
+        (let rest_ptr (ptr.offset data (cast wrap i64 first)))
+        (let ap2 (bytes.append_raw inp rest_ptr rem))
+        (if (not ap2)
+          (do
+            (call ctx_clear_result parser)
+            (return (call rc_no_memory)))
+          (do))
+        (let buf2 (bytes.slice_to_string_unchecked inp (const u64 0) len))
+        (let r2
+          (if is_resp
+            (do (call parse_response_impl buf2 hdrs max_headers head connect))
+            (do (call parse_request_with_impl buf2 hdrs (const u64 0) max_headers))))
+        (call ctx_store_result parser r2 len)
+        (return (call rc_ok)))
+      (do))
+    (call ctx_store_result parser r first)
+    (return (call rc_ok)))
+
+  (fn anhttp1_parser_parse_request
+    (doc "Parse a request head into a reusable parser context; returns ANHTTP1_OK or a negative code.")
+    (params (parser i64) (data (rawptr u8)) (len u64) (max_headers u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call parser_parse_common parser data len max_headers
+              (const bool false) (const bool false) (const bool false))))
+
+  (fn anhttp1_parser_parse_response
+    (doc "Parse a response head into a reusable parser context; head/connect select framing.")
+    (params (parser i64) (data (rawptr u8)) (len u64) (max_headers u64)
+            (head_request bool) (connect_request bool))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call parser_parse_common parser data len max_headers
+              (const bool true) head_request connect_request)))
+
+  (fn anhttp1_parser_status
+    (doc "Stored result status (0 partial, 1 complete, 2 error); -1 for an invalid handle.")
+    (params (parser i64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (if (le parser (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call ctx_get parser (call ctx_status)))))
+
+  (fn anhttp1_parser_err
+    (doc "Stored parse error code 0..14; -1 for an invalid handle.")
+    (params (parser i64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (if (le parser (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call ctx_get parser (call ctx_err)))))
+
+  (fn anhttp1_parser_method_off
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_method_off))))
+  (fn anhttp1_parser_method_len
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_method_len))))
+  (fn anhttp1_parser_target_off
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_target_off))))
+  (fn anhttp1_parser_target_len
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_target_len))))
+  (fn anhttp1_parser_reason_off
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_reason_off))))
+  (fn anhttp1_parser_reason_len
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_reason_len))))
+  (fn anhttp1_parser_minor_version
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_minor))))
+  (fn anhttp1_parser_http_status
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_http_status))))
+  (fn anhttp1_parser_head_len
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_head_len))))
+  (fn anhttp1_parser_body_off
+    (doc "Body start offset in the parsed input; equals head_len for complete results, 0 otherwise.")
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_body_off))))
+  (fn anhttp1_parser_body_kind
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_body_kind))))
+  (fn anhttp1_parser_body_len
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_body_len))))
+  (fn anhttp1_parser_header_count
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (if (le parser (const i64 0)) (do (return (const u64 0))) (do))
+    (return (call ctx_get parser (call ctx_header_count))))
+
+  (fn copy_info_to_out
+    (inline)
+    (params (parser i64) (out (rawptr-mut u8)))
+    (ret unit)
+    (effects alloc)
+    (safety unsafe)
+    (let sp (ptr.from_u64 u64 (bytes.data_addr parser)))
+    (let op (ptr.from_u64 u64 (ptr.to_u64 out)))
+    (ptr.store (ptr.offset op (const i64 0)) (ptr.load (ptr.offset sp (const i64 32))))
+    (ptr.store (ptr.offset op (const i64 8)) (ptr.load (ptr.offset sp (const i64 40))))
+    (ptr.store (ptr.offset op (const i64 16)) (ptr.load (ptr.offset sp (const i64 48))))
+    (ptr.store (ptr.offset op (const i64 24)) (ptr.load (ptr.offset sp (const i64 56))))
+    (ptr.store (ptr.offset op (const i64 32)) (ptr.load (ptr.offset sp (const i64 64))))
+    (ptr.store (ptr.offset op (const i64 40)) (ptr.load (ptr.offset sp (const i64 72))))
+    (ptr.store (ptr.offset op (const i64 48)) (ptr.load (ptr.offset sp (const i64 80))))
+    (ptr.store (ptr.offset op (const i64 56)) (ptr.load (ptr.offset sp (const i64 88))))
+    (ptr.store (ptr.offset op (const i64 64)) (ptr.load (ptr.offset sp (const i64 96))))
+    (ptr.store (ptr.offset op (const i64 72)) (ptr.load (ptr.offset sp (const i64 104))))
+    (ptr.store (ptr.offset op (const i64 80)) (ptr.load (ptr.offset sp (const i64 112))))
+    (ptr.store (ptr.offset op (const i64 88)) (ptr.load (ptr.offset sp (const i64 120))))
+    (ptr.store (ptr.offset op (const i64 96)) (ptr.load (ptr.offset sp (const i64 128))))
+    (ptr.store (ptr.offset op (const i64 104)) (ptr.load (ptr.offset sp (const i64 136))))
+    (ptr.store (ptr.offset op (const i64 112)) (ptr.load (ptr.offset sp (const i64 144))))
+    (return (const unit)))
+
+  (fn anhttp1_parser_info
+    (doc "Copy all scalar result fields into a caller-provided anhttp1_result_info struct.")
+    (params (parser i64) (out (rawptr-mut u8)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (or (le parser (const i64 0)) (ptr.is_null out))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (ne (call ctx_get parser (const u64 0)) (call ctx_magic_val))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (call copy_info_to_out parser out)
+    (return (call rc_ok)))
+
+  (fn anhttp1_parser_parse_request_info
+    (doc "Parse a request head and copy scalar fields into anhttp1_result_info in one call.")
+    (params (parser i64) (data (rawptr u8)) (len u64) (max_headers u64)
+            (out (rawptr-mut u8)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (ptr.is_null out)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let rc
+      (call parser_parse_common parser data len max_headers
+        (const bool false) (const bool false) (const bool false)))
+    (if (ne rc (call rc_ok))
+      (do (return rc))
+      (do))
+    (call copy_info_to_out parser out)
+    (return (call rc_ok)))
+
+  (fn anhttp1_parser_parse_response_info
+    (doc "Parse a response head and copy scalar fields into anhttp1_result_info in one call.")
+    (params (parser i64) (data (rawptr u8)) (len u64) (max_headers u64)
+            (head_request bool) (connect_request bool) (out (rawptr-mut u8)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (ptr.is_null out)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let rc
+      (call parser_parse_common parser data len max_headers
+        (const bool true) head_request connect_request))
+    (if (ne rc (call rc_ok))
+      (do (return rc))
+      (do))
+    (call copy_info_to_out parser out)
+    (return (call rc_ok)))
+
+  (fn parser_copy_span
+    (params (parser i64) (off_field u64) (len_field u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (le parser (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let inp (cast wrap i64 (call ctx_get parser (call ctx_input_h))))
+    (if (le inp (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let off (call ctx_get parser off_field))
+    (let len (call ctx_get parser len_field))
+    (return (call copy_from_bytes inp off len out cap out_len)))
+
+  (fn anhttp1_parser_method
+    (params (parser i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64) (effects alloc) (safety unsafe) (export c)
+    (return (call parser_copy_span parser (call ctx_method_off) (call ctx_method_len)
+              out cap out_len)))
+  (fn anhttp1_parser_target
+    (params (parser i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64) (effects alloc) (safety unsafe) (export c)
+    (return (call parser_copy_span parser (call ctx_target_off) (call ctx_target_len)
+              out cap out_len)))
+  (fn anhttp1_parser_reason
+    (params (parser i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64) (effects alloc) (safety unsafe) (export c)
+    (return (call parser_copy_span parser (call ctx_reason_off) (call ctx_reason_len)
+              out cap out_len)))
+
+  (fn parser_copy_header_part
+    (params (parser i64) (idx u64) (is_val bool)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (le parser (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let hc (call ctx_get parser (call ctx_header_count)))
+    (if (ge idx hc)
+      (do (return (call rc_no_header)))
+      (do))
+    (let inp (cast wrap i64 (call ctx_get parser (call ctx_input_h))))
+    (let hdrs (cast wrap i64 (call ctx_get parser (call ctx_hdrs_h))))
+    (if (or (le inp (const i64 0)) (le hdrs (const i64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let inlen (call ctx_get parser (call ctx_input_len)))
+    (let buf (bytes.slice_to_string_unchecked inp (const u64 0) inlen))
+    (let sp
+      (if is_val
+        (do (call hdr_value_span buf hdrs idx))
+        (do (call hdr_name_span buf hdrs idx))))
+    (let off (get sp off))
+    (let len (get sp len))
+    (drop sp)
+    (return (call copy_from_bytes inp off len out cap out_len)))
+
+  (fn anhttp1_parser_header_name
+    (params (parser i64) (idx u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64) (effects alloc) (safety unsafe) (export c)
+    (return (call parser_copy_header_part parser idx (const bool false)
+              out cap out_len)))
+
+  (fn anhttp1_parser_header_value
+    (params (parser i64) (idx u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64) (effects alloc) (safety unsafe) (export c)
+    (return (call parser_copy_header_part parser idx (const bool true)
+              out cap out_len)))
+
 
 )

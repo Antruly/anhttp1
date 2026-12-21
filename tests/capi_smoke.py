@@ -77,6 +77,39 @@ class Capi:
                                            ctypes.c_size_t, szp, szp]
         L.anhttp1_chunked_free.restype = None
         L.anhttp1_chunked_free.argtypes = [ctypes.c_int64]
+        L.anhttp1_parser_new.restype = ctypes.c_int64
+        L.anhttp1_parser_new.argtypes = []
+        L.anhttp1_parser_free.restype = None
+        L.anhttp1_parser_free.argtypes = [ctypes.c_int64]
+        L.anhttp1_parser_reset.restype = None
+        L.anhttp1_parser_reset.argtypes = [ctypes.c_int64]
+        L.anhttp1_parser_parse_request.restype = ctypes.c_int64
+        L.anhttp1_parser_parse_request.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, ctypes.c_uint64]
+        L.anhttp1_parser_parse_response.restype = ctypes.c_int64
+        L.anhttp1_parser_parse_response.argtypes = [
+            ctypes.c_int64, u8p, ctypes.c_size_t, ctypes.c_uint64,
+            ctypes.c_bool, ctypes.c_bool]
+        L.anhttp1_parser_status.restype = ctypes.c_int64
+        L.anhttp1_parser_status.argtypes = [ctypes.c_int64]
+        L.anhttp1_parser_err.restype = ctypes.c_int64
+        L.anhttp1_parser_err.argtypes = [ctypes.c_int64]
+        for name in ("method_off", "method_len", "target_off", "target_len",
+                     "reason_off", "reason_len", "minor_version",
+                     "http_status", "head_len", "body_off", "body_kind",
+                     "body_len", "header_count"):
+            fn = getattr(L, "anhttp1_parser_" + name)
+            fn.restype = ctypes.c_uint64
+            fn.argtypes = [ctypes.c_int64]
+        for name in ("method", "target", "reason"):
+            fn = getattr(L, "anhttp1_parser_" + name)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, u8p, ctypes.c_size_t, szp]
+        for name in ("header_name", "header_value"):
+            fn = getattr(L, "anhttp1_parser_" + name)
+            fn.restype = ctypes.c_int64
+            fn.argtypes = [ctypes.c_int64, ctypes.c_size_t, u8p,
+                           ctypes.c_size_t, szp]
 
     @staticmethod
     def _ptr(data):
@@ -94,6 +127,45 @@ class Capi:
     def parse_response(self, data, max_headers=100, head=False, connect=False):
         p, n = self._ptr(data)
         return self.lib.anhttp1_parse_response(p, n, max_headers, head, connect)
+
+    def parser_parse_request(self, p, data, max_headers=100):
+        ptr, n = self._ptr(data)
+        return self.lib.anhttp1_parser_parse_request(p, ptr, n, max_headers)
+
+    def parser_parse_response(self, p, data, max_headers=100, head=False,
+                              connect=False):
+        ptr, n = self._ptr(data)
+        return self.lib.anhttp1_parser_parse_response(
+            p, ptr, n, max_headers, head, connect)
+
+    def parser_parse_for_tag(self, p, tag, payload, max_headers=100):
+        if tag == 0:
+            return self.parser_parse_request(p, payload, max_headers)
+        if tag == 1:
+            return self.parser_parse_response(p, payload, max_headers, False, False)
+        if tag == 2:
+            return self.parser_parse_response(p, payload, max_headers, True, False)
+        if tag == 3:
+            return self.parser_parse_response(p, payload, max_headers, False, True)
+        raise AssertionError("unexpected tag %r" % tag)
+
+    def pstatus(self, p):
+        return self.lib.anhttp1_parser_status(p)
+
+    def perr(self, p):
+        return self.lib.anhttp1_parser_err(p)
+
+    def pscalar(self, p, name):
+        return getattr(self.lib, "anhttp1_parser_" + name)(p)
+
+    def pget_span(self, kind, p, idx=None):
+        fn = getattr(self.lib, "anhttp1_parser_" + kind)
+        rc, data, n = self.copy_span(fn, p, 4096, "normal", idx)
+        assert rc == OK, (kind, rc)
+        return data[:n]
+
+    def pcopy_span(self, fn, p, cap, mode="normal", idx=None):
+        return self.copy_span(fn, p, cap, mode, idx)
 
     def status(self, h):
         return self.lib.anhttp1_result_status(h)
@@ -775,6 +847,266 @@ def test_random_splits(c):
     print("capi_smoke: random prefix/split invariance ok")
 
 
+
+def test_parser_context(c):
+    p = c.lib.anhttp1_parser_new()
+    assert p > 0
+
+    # Every request/response vector through the reusable context, compared
+    # against the one-shot result on the same bytes.
+    nvec = 0
+    for name, tag, payload, exp in REQUESTS:
+        rc = c.parser_parse_for_tag(p, tag, payload)
+        assert rc == OK, (name, rc)
+        h = parse_for_tag(c, tag, payload)
+        assert c.pstatus(p) == c.status(h), (name, c.pstatus(p), c.status(h))
+        assert c.perr(p) == c.err(h), name
+        for f in ("method_off", "method_len", "target_off", "target_len",
+                  "reason_off", "reason_len", "minor_version", "http_status",
+                  "head_len", "body_off", "body_kind", "body_len",
+                  "header_count"):
+            assert c.pscalar(p, f) == c.scalar(h, f), (name, f)
+        if c.status(h) == STATUS_COMPLETE:
+            assert c.pget_span("method", p) == c.get_span("method", h), name
+            assert c.pget_span("target", p) == c.get_span("target", h), name
+            assert c.pget_span("reason", p) == c.get_span("reason", h), name
+            for i in range(c.scalar(h, "header_count")):
+                assert (c.pget_span("header_name", p, i) ==
+                        c.get_span("header_name", h, i)), (name, i)
+                assert (c.pget_span("header_value", p, i) ==
+                        c.get_span("header_value", h, i)), (name, i)
+        c.lib.anhttp1_result_free(h)
+        nvec += 1
+    assert nvec == 94, nvec
+    print("capi_smoke: parser context vectors match one-shot (%d)" % nvec)
+
+    # Buffer contract and header index errors on the parser accessors.
+    req = b"GET /hello HTTP/1.1\r\nHost: example.com\r\nX-Test:  a b \t \r\nX-Empty:\r\n\r\nBODY"
+    assert c.parser_parse_request(p, req) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE and c.perr(p) == 0
+    assert c.pscalar(p, "method_len") == 3
+    assert c.pscalar(p, "target_len") == 6
+    assert c.pscalar(p, "header_count") == 3
+    assert c.pscalar(p, "head_len") == 69
+    assert c.pscalar(p, "body_off") == 69
+    assert c.pget_span("method", p) == b"GET"
+    assert c.pget_span("target", p) == b"/hello"
+    assert c.pget_span("reason", p) == b""
+    assert c.pget_span("header_name", p, 0) == b"Host"
+    assert c.pget_span("header_value", p, 0) == b"example.com"
+    assert c.pget_span("header_name", p, 1) == b"X-Test"
+    assert c.pget_span("header_value", p, 1) == b"a b"
+    assert c.pget_span("header_name", p, 2) == b"X-Empty"
+    assert c.pget_span("header_value", p, 2) == b""
+    fn = c.lib.anhttp1_parser_header_value
+    rc, _, need = c.pcopy_span(fn, p, 0, "size", 1)
+    assert rc == BUFFER_TOO_SMALL and need == 3
+    rc, data, n = c.pcopy_span(fn, p, 3, "normal", 1)
+    assert rc == OK and n == 3 and data == b"a b"
+    rc, data, n = c.pcopy_span(fn, p, 2, "normal", 1)
+    assert rc == BUFFER_TOO_SMALL and n == 3
+    rc, _, _ = c.pcopy_span(fn, p, 4, "bad_null", 1)
+    assert rc == INVALID_ARGUMENT
+    rc, _, _ = c.pcopy_span(fn, p, 0, "null_outlen", 1)
+    assert rc == INVALID_ARGUMENT
+    rc, _, need = c.pcopy_span(fn, p, 0, "size", 3)
+    assert rc == NO_HEADER and need == 0
+    rc, _, need = c.pcopy_span(fn, p, 8, "normal", 3)
+    assert rc == NO_HEADER and need == 0
+    buf = ctypes.create_string_buffer(b"\xAA" * 8)
+    nl = ctypes.c_size_t(0)
+    rc = fn(p, 1, ctypes.cast(buf, u8p), 8, ctypes.byref(nl))
+    assert rc == OK and nl.value == 3 and buf.raw[:4] == b"a b\x00"
+    buf = ctypes.create_string_buffer(b"\xAA" * 8)
+    rc = fn(p, 1, ctypes.cast(buf, u8p), 3, ctypes.byref(nl))
+    assert rc == OK and nl.value == 3 and buf.raw[:4] == b"a b\xAA"
+
+    # Input is copied: mutating the caller buffer does not affect accessors.
+    mutable = ctypes.create_string_buffer(req, len(req))
+    rc = c.lib.anhttp1_parser_parse_request(
+        p, ctypes.cast(mutable, u8p), len(req), 100)
+    assert rc == OK
+    mutable.value = b"X" * len(req)
+    assert c.pget_span("method", p) == b"GET"
+    assert c.pget_span("header_value", p, 1) == b"a b"
+
+    # Reuse the same context for a shorter message: stale fields/headers are
+    # replaced, not left from the previous parse.
+    r1 = b"POST /one HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nX-A: 1\r\nX-B: 2\r\n\r\nhello"
+    r2 = b"GET / HTTP/1.1\r\nHost: b\r\n\r\n"
+    assert c.parser_parse_request(p, r1) == OK
+    assert c.pscalar(p, "header_count") == 4 and c.pscalar(p, "body_len") == 5
+    assert c.pget_span("target", p) == b"/one"
+    assert c.parser_parse_request(p, r2) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE
+    assert c.pscalar(p, "header_count") == 1
+    assert c.pscalar(p, "body_kind") == 0 and c.pscalar(p, "body_len") == 0
+    assert c.pget_span("target", p) == b"/"
+    assert c.pget_span("method", p) == b"GET"
+    assert c.pget_span("header_name", p, 0) == b"Host"
+    rc, _, need = c.pcopy_span(fn, p, 8, "normal", 1)
+    assert rc == NO_HEADER and need == 0
+    # Alternating request/response on one context.
+    resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 3\r\n\r\nabc"
+    assert c.parser_parse_response(p, resp) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE
+    assert c.pscalar(p, "http_status") == 404
+    assert c.pscalar(p, "minor_version") == 1
+    assert c.pget_span("reason", p) == b"Not Found"
+    assert c.pget_span("header_name", p, 0) == b"Content-Length"
+    assert c.pscalar(p, "body_kind") == 1 and c.pscalar(p, "body_len") == 3
+
+    # HEAD / CONNECT framing flags.
+    assert c.parser_parse_response(p, resp, 100, True, False) == OK
+    assert c.pscalar(p, "body_kind") == 0 and c.pscalar(p, "body_len") == 0
+    assert c.parser_parse_response(p, resp, 100, False, True) == OK
+    assert c.pscalar(p, "body_kind") == 1
+
+    # max_headers boundary and error results overwrite previous COMPLETE.
+    base = b"GET / HTTP/1.1\r\nHost: a\r\nX: y\r\n\r\n"
+    assert c.parser_parse_request(p, base, 2) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE and c.pscalar(p, "header_count") == 2
+    assert c.parser_parse_request(p, base, 1) == OK
+    assert c.pstatus(p) == STATUS_ERROR and c.perr(p) == 8
+    assert c.pscalar(p, "head_len") == 0 and c.pscalar(p, "header_count") == 0
+    assert c.pscalar(p, "body_off") == 0
+    rc, _, need = c.pcopy_span(fn, p, 8, "normal", 0)
+    assert rc == NO_HEADER and need == 0
+    assert c.parser_parse_request(p, base, 0) == OK
+    assert c.pstatus(p) == STATUS_ERROR and c.perr(p) == 8
+    # Partial head.
+    assert c.parser_parse_request(p, b"GET / HTTP/1.1\r\n") == OK
+    assert c.pstatus(p) == STATUS_PARTIAL and c.perr(p) == 0
+    assert c.pscalar(p, "head_len") == 0 and c.pscalar(p, "header_count") == 0
+    assert c.parser_parse_request(p, b"") == OK
+    assert c.pstatus(p) == STATUS_PARTIAL
+
+    # Reset clears the stored result and keeps the context usable.
+    assert c.parser_parse_request(p, base) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE
+    c.lib.anhttp1_parser_reset(p)
+    assert c.pstatus(p) == STATUS_PARTIAL and c.perr(p) == 0
+    assert c.pscalar(p, "head_len") == 0 and c.pscalar(p, "header_count") == 0
+    assert c.pscalar(p, "method_len") == 0 and c.pscalar(p, "body_off") == 0
+    rc, _, need = c.pcopy_span(fn, p, 8, "normal", 0)
+    assert rc == NO_HEADER and need == 0
+    assert c.parser_parse_request(p, req) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE and c.pget_span("method", p) == b"GET"
+    # Reset/free on invalid handles are no-ops.
+    c.lib.anhttp1_parser_reset(0)
+    c.lib.anhttp1_parser_reset(-5)
+    c.lib.anhttp1_parser_free(0)
+    c.lib.anhttp1_parser_free(-5)
+
+    # Invalid argument results and clearing on negative return.
+    assert c.lib.anhttp1_parser_parse_request(p, None, 0, 100) == OK
+    assert c.pstatus(p) == STATUS_PARTIAL
+    assert c.parser_parse_request(p, base) == OK
+    assert c.pstatus(p) == STATUS_COMPLETE
+    assert c.lib.anhttp1_parser_parse_request(p, None, 5, 100) == INVALID_ARGUMENT
+    assert c.pstatus(p) == STATUS_PARTIAL and c.pscalar(p, "head_len") == 0
+    assert c.lib.anhttp1_parser_parse_request(p, None, 0, 100) == OK
+    assert c.pstatus(p) == STATUS_PARTIAL
+    dummy = ctypes.c_char_p(b"x")
+    assert c.lib.anhttp1_parser_parse_request(
+        p, ctypes.cast(dummy, u8p), (1 << 48) + 1, 100) == INVALID_ARGUMENT
+    assert c.lib.anhttp1_parser_parse_request(0, ctypes.cast(dummy, u8p), 1, 100) == INVALID_ARGUMENT
+    assert c.lib.anhttp1_parser_parse_request(-1, ctypes.cast(dummy, u8p), 1, 100) == INVALID_ARGUMENT
+    assert c.lib.anhttp1_parser_parse_response(0, ctypes.cast(dummy, u8p), 1, 100, False, False) == INVALID_ARGUMENT
+
+    # Invalid handle sentinels for scalar/copy accessors.
+    assert c.pstatus(0) == -1 and c.perr(0) == -1
+    assert c.pstatus(-9) == -1 and c.perr(-9) == -1
+    assert c.pscalar(0, "head_len") == 0 and c.pscalar(-9, "header_count") == 0
+    assert c.pscalar(0, "body_off") == 0
+    rc, _, n = c.pcopy_span(c.lib.anhttp1_parser_method, 0, 8, "normal")
+    assert rc == INVALID_ARGUMENT and n == 0
+    rc, _, n = c.pcopy_span(c.lib.anhttp1_parser_header_name, 0, 8, "normal", 0)
+    assert rc == INVALID_ARGUMENT and n == 0
+
+    # Multi-message pipeline on one context with varying lengths and a
+    # partial prefix followed by completion.
+    msgs = [REQUESTS[0][2], base, req, r1, resp]
+    for msg in msgs:
+        if msg.startswith(b"HTTP/"):
+            assert c.parser_parse_response(p, msg) == OK
+        else:
+            assert c.parser_parse_request(p, msg) == OK
+        assert c.pstatus(p) == STATUS_COMPLETE
+    sh = c.parser_parse_request(p, base[:10])
+    assert sh == OK and c.pstatus(p) == STATUS_PARTIAL
+    assert c.parser_parse_request(p, base) == OK and c.pstatus(p) == STATUS_COMPLETE
+
+    # Head-prefix copy path: a head longer than 512 bytes must be copied in
+    # full when the initial prefix is only PARTIAL; trailing body bytes past a
+    # complete short head are never needed for any result field or header.
+    long_head = b"GET /long HTTP/1.1\r\nHost: long.example\r\n"
+    long_head += b"".join(b"X-Long-%03d: %s\r\n" % (i, b"v" * 20) for i in range(40))
+    long_head += b"\r\n"
+    assert len(long_head) > 512
+    long_full = long_head + b"BODY" * 100
+    for variant in (long_full, long_head + b"B" * 5000):
+        # The second variant has len > 4096 and head > 512, exercising the
+        # partial-prefix then append-rest path.
+        assert c.parser_parse_request(p, variant) == OK
+        hlong = c.parse_request(variant)
+        assert c.pstatus(p) == c.status(hlong) == STATUS_COMPLETE
+        assert c.pscalar(p, "head_len") == len(long_head) == c.scalar(hlong, "head_len")
+        assert c.pscalar(p, "header_count") == 41 == c.scalar(hlong, "header_count")
+        assert c.pget_span("target", p) == b"/long"
+        for i in range(41):
+            assert c.pget_span("header_name", p, i) == c.get_span("header_name", hlong, i)
+            assert c.pget_span("header_value", p, i) == c.get_span("header_value", hlong, i)
+        c.lib.anhttp1_result_free(hlong)
+    # Invalid field line past the 512-byte prefix (and total len > 4096)
+    # triggers the full copy and reports the same error as the one-shot path.
+    bad_long = b"GET / HTTP/1.1\r\nHost: a\r\n"
+    bad_long += b"".join(b"X-Fill-%03d: %s\r\n" % (i, b"y" * 20) for i in range(30))
+    bad_long += b"X-Bad : v\r\n\r\n" + b"Z" * 5000
+    assert c.parser_parse_request(p, bad_long) == OK
+    hbad = c.parse_request(bad_long)
+    assert c.pstatus(p) == c.status(hbad) == STATUS_ERROR
+    assert c.perr(p) == c.err(hbad) == 6
+    assert c.pscalar(p, "head_len") == 0 and c.pscalar(p, "header_count") == 0
+    c.lib.anhttp1_result_free(hbad)
+    # Error inside the 512-byte prefix with a large total input: the context
+    # appends the rest and re-parses, matching the one-shot verdict.
+    early_bad = b"GET / HTTP/1.1\r\nHost : a\r\n\r\n" + b"Q" * 5000
+    assert c.parser_parse_request(p, early_bad) == OK
+    hearly = c.parse_request(early_bad)
+    assert c.pstatus(p) == c.status(hearly) == STATUS_ERROR
+    assert c.perr(p) == c.err(hearly) == 6
+    c.lib.anhttp1_result_free(hearly)
+    # Complete short head followed by arbitrary trailing bytes: parser is
+    # head-only and reports the same result as the one-shot full copy.
+    tail_weird = b"GET /tail HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\n\r\n\x00\xffBAD"
+    assert len(tail_weird) < 512
+    assert c.parser_parse_request(p, tail_weird) == OK
+    htail = c.parse_request(tail_weird)
+    assert c.pstatus(p) == c.status(htail) == STATUS_COMPLETE
+    assert c.pscalar(p, "head_len") == c.scalar(htail, "head_len")
+    assert c.pscalar(p, "body_kind") == 1 and c.pscalar(p, "body_len") == 3
+    assert c.pget_span("header_value", p, 0) == b"t"
+    assert c.pget_span("header_name", p, 1) == b"Content-Length"
+    c.lib.anhttp1_result_free(htail)
+
+    # Steady-state reuse must not grow RSS (no per-parse allocations).
+    def rss_kb():
+        with open("/proc/self/status", "r", encoding="ascii") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+        return 0
+    rss0 = rss_kb()
+    for _ in range(50000):
+        assert c.parser_parse_request(p, base) == OK
+    rss1 = rss_kb()
+    assert c.pstatus(p) == STATUS_COMPLETE and c.pscalar(p, "header_count") == 2
+    assert rss1 - rss0 < 2048, (rss0, rss1)
+
+    c.lib.anhttp1_parser_free(p)
+    print("capi_smoke: parser context lifetime/reset/invalid handles/windows ok")
+
 def main():
     c = Capi(LIB)
     test_vectors(c)
@@ -783,6 +1115,7 @@ def main():
     test_responses(c)
     test_chunked(c)
     test_random_splits(c)
+    test_parser_context(c)
     print("capi_smoke: PASS")
     return 0
 

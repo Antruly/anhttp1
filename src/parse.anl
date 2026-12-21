@@ -2030,6 +2030,7 @@
   ;; ------------------------------------------------------------------
 
   (fn parse_request_with_impl
+    (inline)
     (params (buf string) (hdrs i64) (last_len u64) (max_headers u64))
     (ret parse_result)
     (effects alloc)
@@ -2271,6 +2272,7 @@
   ;; ------------------------------------------------------------------
 
   (fn parse_response_impl
+    (inline)
     (params (buf string) (hdrs i64) (max_headers u64) (head bool) (connect bool))
     (ret parse_result)
     (effects alloc)

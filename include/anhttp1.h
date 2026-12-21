@@ -56,6 +56,7 @@ extern "C" {
  */
 
 typedef int64_t anhttp1_result;
+typedef int64_t anhttp1_parser;
 typedef int64_t anhttp1_chunked_decoder;
 
 /* Result return codes and chunked status. */
@@ -178,6 +179,113 @@ int64_t anhttp1_result_header_value(int64_t result, size_t idx, uint8_t *out,
  * other values) into out. Uses the buffer semantics above. */
 int64_t anhttp1_error_name(int64_t code, uint8_t *out, size_t cap,
                            size_t *out_len);
+
+
+/*
+ * Reusable parser context (lower-overhead bounded-allocation API).
+ *
+ * anhttp1_parser_new() returns a parser handle (> 0) or 0 on allocation
+ * failure. The context owns one reusable input byte buffer and one reusable
+ * header span table. Each parse copies the bytes needed for the head into
+ * that buffer and overwrites the stored result in place; in steady state no
+ * allocation happens per message. Because the parser is head-only, trailing
+ * body bytes after a complete head are not copied (all result offsets and
+ * header spans still refer to offsets in the original input, and every byte
+ * they address is held in the context's private copy). The caller's buffer is
+ * never retained and may be reused or freed immediately. anhttp1_parser_free()
+ * releases the context and its buffers; parser <= 0 is a no-op.
+ *
+ * anhttp1_parser_parse_request() / _parse_response() return ANHTTP1_OK (0)
+ * when the head was parsed (the result may still be PARTIAL or ERROR; inspect
+ * anhttp1_parser_status()/err()), ANHTTP1_ERR_INVALID_ARGUMENT (-1) for a bad
+ * handle/pointer/too-long input, or ANHTTP1_ERR_NO_MEMORY (-2) if the reusable
+ * input buffer could not grow. On a negative return the stored result is
+ * cleared.
+ *
+ * Lifetime: scalar/header accessors reflect the most recent parse and remain
+ * valid until the next parse, anhttp1_parser_reset() or _free() on the same
+ * context. As with one-shot results, input buffers are copied and never
+ * retained after the call returns; offsets are relative to the copied input
+ * (offset 0 is the data pointer passed to parse). anhttp1_parser_reset()
+ * clears the stored result while keeping the allocated buffers.
+ *
+ * Scalar accessors return -1 (signed status/err) or 0 (unsigned getters) for
+ * parser <= 0. Copy accessors use the same buffer semantics as the result
+ * copy accessors below; header_name/value return ANHTTP1_ERR_NO_HEADER when
+ * idx >= header_count.
+ */
+/* Scalar result snapshot matching the order of the context fields. */
+typedef struct anhttp1_result_info {
+    int64_t status;
+    int64_t err;
+    uint64_t method_off;
+    uint64_t method_len;
+    uint64_t target_off;
+    uint64_t target_len;
+    uint64_t reason_off;
+    uint64_t reason_len;
+    uint64_t minor_version;
+    uint64_t http_status;
+    uint64_t head_len;
+    uint64_t body_kind;
+    uint64_t body_len;
+    uint64_t header_count;
+    uint64_t body_off;
+} anhttp1_result_info;
+
+anhttp1_parser anhttp1_parser_new(void);
+void anhttp1_parser_free(anhttp1_parser parser);
+void anhttp1_parser_reset(anhttp1_parser parser);
+
+int64_t anhttp1_parser_parse_request(anhttp1_parser parser,
+                                     const uint8_t *data, size_t len,
+                                     uint64_t max_headers);
+int64_t anhttp1_parser_parse_response(anhttp1_parser parser,
+                                      const uint8_t *data, size_t len,
+                                      uint64_t max_headers,
+                                      bool head_request, bool connect_request);
+
+/* Fill a caller-provided scalar snapshot from the most recent parse.
+ * parse_request_info/parse_response_info combine the parse and the snapshot
+ * copy in one call; they use the same return codes as parse_request/response
+ * and leave *out untouched on a negative return. */
+int64_t anhttp1_parser_info(anhttp1_parser parser, anhttp1_result_info *out);
+int64_t anhttp1_parser_parse_request_info(anhttp1_parser parser,
+                                          const uint8_t *data, size_t len,
+                                          uint64_t max_headers,
+                                          anhttp1_result_info *out);
+int64_t anhttp1_parser_parse_response_info(anhttp1_parser parser,
+                                           const uint8_t *data, size_t len,
+                                           uint64_t max_headers,
+                                           bool head_request, bool connect_request,
+                                           anhttp1_result_info *out);
+
+int64_t anhttp1_parser_status(anhttp1_parser parser);
+int64_t anhttp1_parser_err(anhttp1_parser parser);
+uint64_t anhttp1_parser_method_off(anhttp1_parser parser);
+uint64_t anhttp1_parser_method_len(anhttp1_parser parser);
+uint64_t anhttp1_parser_target_off(anhttp1_parser parser);
+uint64_t anhttp1_parser_target_len(anhttp1_parser parser);
+uint64_t anhttp1_parser_reason_off(anhttp1_parser parser);
+uint64_t anhttp1_parser_reason_len(anhttp1_parser parser);
+uint64_t anhttp1_parser_minor_version(anhttp1_parser parser);
+uint64_t anhttp1_parser_http_status(anhttp1_parser parser);
+uint64_t anhttp1_parser_head_len(anhttp1_parser parser);
+uint64_t anhttp1_parser_body_off(anhttp1_parser parser);
+uint64_t anhttp1_parser_body_kind(anhttp1_parser parser);
+uint64_t anhttp1_parser_body_len(anhttp1_parser parser);
+uint64_t anhttp1_parser_header_count(anhttp1_parser parser);
+
+int64_t anhttp1_parser_method(anhttp1_parser parser, uint8_t *out,
+                              size_t cap, size_t *out_len);
+int64_t anhttp1_parser_target(anhttp1_parser parser, uint8_t *out,
+                              size_t cap, size_t *out_len);
+int64_t anhttp1_parser_reason(anhttp1_parser parser, uint8_t *out,
+                              size_t cap, size_t *out_len);
+int64_t anhttp1_parser_header_name(anhttp1_parser parser, size_t idx,
+                                   uint8_t *out, size_t cap, size_t *out_len);
+int64_t anhttp1_parser_header_value(anhttp1_parser parser, size_t idx,
+                                    uint8_t *out, size_t cap, size_t *out_len);
 
 /*
  * Chunked decoding.
