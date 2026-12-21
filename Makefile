@@ -13,7 +13,7 @@ export ANLANG_INCLUDE_PATH ANLANG_CLANG
 BUILD := build
 
 LIBSRC := src/capi.anl src/model.anl src/api.anl src/parse.anl src/scan.anl src/chunked.anl src/hdefs.anl src/hparse.anl src/http1.anl
-.PHONY: all build build-diff build-bench check fmt test diff-test split-test llhttp-oracle llhttp-diff stream-oracle stream-test bench lib capi-smoke capi-test bench-capi clean
+.PHONY: all build build-diff build-bench build-bench-stream check fmt test diff-test split-test llhttp-oracle llhttp-diff stream-oracle stream-test bench bench-stream lib capi-smoke capi-test bench-capi clean
 
 all: build
 
@@ -117,6 +117,23 @@ diff-test: build-diff llhttp-oracle
 
 split-test: build-diff
 	./tests/split_test.sh
+
+bench-stream: build-bench-stream
+	@if [ -x $(BUILD)/bench_stream ]; then \
+		python3 tests/bench/stream_messages.py tests/bench/stream_messages.bin && \
+		python3 tests/bench/bench_stream.py; \
+	else \
+		echo "bench-stream: skipped (llhttp sources not found at $(LLHTTP_DIR))"; \
+	fi
+
+build-bench-stream: lib prepare
+	@if [ -f "$(LLHTTP_DIR)/src/llhttp.c" ]; then \
+		$(CC) -O3 -g -Iinclude -I$(LLHTTP_DIR)/include tests/bench/bench_stream.c \
+			$(LLHTTP_DIR)/src/llhttp.c $(LLHTTP_DIR)/src/api.c $(LLHTTP_DIR)/src/http.c \
+			-L$(BUILD) -lanhttp1 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/bench_stream; \
+	else \
+		echo "build-bench-stream: skipped (llhttp sources not found at $(LLHTTP_DIR))"; \
+	fi
 
 bench: build build-diff build-bench
 	./tests/bench/run_bench.sh
