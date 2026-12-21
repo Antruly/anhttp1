@@ -375,11 +375,11 @@
     (if (le hb (const i64 0))
       (do (bytes.free st) (return (const i64 0)))
       (do))
-    (let ev (bytes.new (const u64 12288)))
+    (let ev (bytes.new (const u64 24576)))
     (if (le ev (const i64 0))
       (do (bytes.free hb) (bytes.free st) (return (const i64 0)))
       (do))
-    (if (not (bytes.set_len ev (const u64 12288)))
+    (if (not (bytes.set_len ev (const u64 24576)))
       (do (bytes.free ev) (bytes.free hb) (bytes.free st) (return (const i64 0)))
       (do))
     (let eb (bytes.new (const u64 2048)))
@@ -398,7 +398,7 @@
     (call st_set st (call sl_allow_ext) (select allow_ext (const u64 1) (const u64 0)))
     (call st_set st (call sl_head_buf) (cast wrap u64 hb))
     (call st_set st (call sl_events) (cast wrap u64 ev))
-    (call st_set st (call sl_ev_cap) (const u64 256))
+    (call st_set st (call sl_ev_cap) (const u64 512))
     (call st_set st (call sl_ext_buf) (cast wrap u64 eb))
     (let hv (vec.new_u32 (const u64 64)))
     (if (le hv (const i64 0))
@@ -6186,6 +6186,7 @@
   ;; window return partial so the head copy can grow; unusual bytes fall
   ;; back to the full state machine through status 2.
   (fn fh_line_long
+    (inline)
     (params (view string) (vlen u64) (p u64) (crel u64) (vr u64))
     (ret fl_res)
     (effects alloc)
@@ -6238,6 +6239,7 @@
     (return (call fh_line_bad)))
 
   (fn fh_line_tail
+    (inline)
     (params (view string) (vlen u64) (p u64))
     (ret fl_res)
     (effects alloc)
@@ -6289,6 +6291,7 @@
               (add (add p rel) (const u64 2)))))
 
   (fn fh_line
+    (inline)
     (params (view string) (vlen u64) (p u64))
     (ret fl_res)
     (effects alloc)
@@ -6375,6 +6378,7 @@
               (field c (const u64 0)) (field hstart (const u64 0)))))
 
   (fn fh_resp_line
+    (inline)
     (params (view string) (vlen u64) (ms u64))
     (ret fsl_res)
     (effects alloc)
@@ -6459,6 +6463,7 @@
               (add lfp (const u64 1)))))
 
   (fn fh_req_line
+    (inline)
     (params (view string) (vlen u64) (ms u64))
     (ret fsl_res)
     (effects alloc)
@@ -6563,6 +6568,7 @@
               (field hbase hbase) (field hosts hosts))))
 
   (fn fh_scan_tail
+    (inline)
     (params (id i64) (base u64) (view string) (hbase u64) (p0 u64)
             (is_resp bool) (mid u64) (minor u64) (sc u64)
             (fl0 u64) (clv0 u64) (hosts0 u64)
@@ -6579,8 +6585,6 @@
     (let ebase ebase0)
     (let ecap ecap0)
     (let ep (add ebase (mul ecnt (const u64 48))))
-    (let tbl_lo (simd.load_str32_unchecked ":???????>>=\u{15}4\u{15}=\u{1c}:???????>>=\u{15}4\u{15}=\u{1c}" (const u64 0)))
-    (let tbl_hi (simd.load_str32_unchecked "@@\u{1}\u{2}\u{4}\u{8}\u{10} @@@@@@@@@@\u{1}\u{2}\u{4}\u{8}\u{10} @@@@@@@@" (const u64 0)))
     (let done (const bool false))
     (let ok (const bool true))
     (let partial (const bool false))
@@ -6630,7 +6634,9 @@
                         (if (eq crel (const u64 4))
                           (do
                             (if (and ok (and (not is_resp)
-                                     (call f_eq_ci view p (const u64 4) "host")))
+                                     (eq (bor (str.load_u32_le_unchecked view p)
+                                              (const u32 538976288))
+                                         (const u32 1953722216))))
                               (do (set hosts (add hosts (const u64 1))))
                               (do)))
                           (do))
@@ -6731,6 +6737,7 @@
               ecap (const u64 0) hbase hosts)))
 
   (fn fh_scan
+    (inline)
     (params (id i64) (base u64) (view string) (hbase u64) (ms u64)
             (ptype u64) (initial_done u64) (ev0 u64) (ebase0 u64))
     (ret fh_res)
@@ -6904,6 +6911,7 @@
     (field ecap u64))
 
   (fn fh_head_fetch
+    (inline)
     (params (id i64) (base u64) (hb i64) (addr u64) (len u64)
             (copied_in u64) (hbase_in u64) (ms u64) (ptype u64)
             (initial_done u64) (ev0 u64) (ebase_in u64) (ecap_in u64))
@@ -7027,6 +7035,7 @@
               copied hbase o_hosts)))
 
   (fn fast_complete_msg
+    (inline)
     (params (id i64) (base u64) (addr u64) (len u64) (abs_base u64)
             (ebase_in u64) (ecap_in u64) (ecnt_in u64) (p_after u64)
             (body_len u64) (fl u64) (mid u64) (minor u64) (sc u64)
@@ -7109,6 +7118,7 @@
               (field ecnt ecnt) (field ebase ebase) (field ecap ecap))))
 
   (fn fast_partial_body
+    (inline)
     (params (id i64) (base u64) (addr u64) (len u64) (abs_base u64)
             (ebase_in u64) (ecap_in u64) (ecnt_in u64) (p_after u64)
             (avail u64) (clv u64) (fl u64) (mid u64) (minor u64) (sc u64)
@@ -7150,6 +7160,7 @@
     (return (const i64 0)))
 
   (fn fast_upgrade_done
+    (inline)
     (params (id i64) (base u64) (addr u64) (len u64) (abs_base u64)
             (ebase_in u64) (ecap_in u64) (ecnt_in u64) (p_after u64)
             (clv u64) (fl u64) (mid u64) (minor u64) (sc u64) (upg u64)
@@ -7462,6 +7473,7 @@
               (field ecap ecap) (field ecnt ecnt))))
 
   (fn fast_chunked_body
+    (inline)
     (params (id i64) (base u64) (addr u64) (len u64) (abs_base u64)
             (ebase_in u64) (ecap_in u64) (ecnt_in u64) (h_end u64)
             (fl u64) (mid u64) (minor u64) (sc u64) (is_resp bool)
