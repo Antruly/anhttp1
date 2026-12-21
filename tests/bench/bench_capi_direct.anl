@@ -1,0 +1,131 @@
+(anl 1
+  (module anhttp1.bench_capi_direct)
+
+  ;; Direct AnLang parse-layer microbenchmark (no C ABI copy or result handle)
+  ;; with the same CLI surface as tests/bench/bench_capi.c for the shared
+  ;; messages.bin bundle.  Reuses one std.vec header table across calls and
+  ;; parses the message string slice in place.  Output line:
+  ;;   entry <idx> tool anhttp1_direct iters <n> ns <ns> len <len> kind <kind>
+
+  (import "args.anl" (only count get))
+  (import "fs.anl" (only read_file))
+  (import "string.anl" (only parse_u64_or))
+  (import "time.anl" (only monotonic_ns))
+  (import "../../src/model.anl" (only parse_result))
+  (import "../../src/api.anl" (only parse_request parse_response))
+
+  (fn run_parse
+    (params (payload string) (hdrs i64) (is_resp bool))
+    (ret u64)
+    (effects io alloc)
+    (let r
+      (if is_resp
+        (do (call parse_response payload hdrs (const bool false) (const bool false)))
+        (do (call parse_request payload hdrs))))
+    (let chk (const u64 0))
+    (set chk (bxor chk (cast wrap u64 (get r status))))
+    (set chk (bxor chk (shl (cast wrap u64 (get r err)) (const u64 2))))
+    (set chk (bxor chk (shl (get r head_len) (const u64 3))))
+    (set chk (bxor chk (shl (get r body_kind) (const u64 5))))
+    (set chk (bxor chk (shl (get r header_count) (const u64 7))))
+    (set chk (bxor chk (shl (get r method_len) (const u64 11))))
+    (set chk (bxor chk (shl (get r target_len) (const u64 13))))
+    (set chk (bxor chk (shl (get r reason_len) (const u64 17))))
+    (drop r)
+    (return chk))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc)
+    (let argc (args.count))
+    (if (lt argc (const u64 2))
+      (do
+        (print "usage: bench_capi_direct messages.bin [--only idx] [--iters N] [--warmup N]")
+        (println "")
+        (return (const u32 2)))
+      (do))
+    (let path (args.get (const u64 0)))
+    (let only (const u64 18446744073709551615))
+    (let iters_arg (const u64 0))
+    (let warmup_arg (const u64 1000))
+    (let ai (const u64 1))
+    (while (lt ai argc)
+      (do
+        (let a (args.get ai))
+        (if (str.eq a "--only")
+          (do
+            (if (lt (add ai (const u64 1)) argc)
+              (do
+                (set only (call parse_u64_or (args.get (add ai (const u64 1)))
+                           (const u64 18446744073709551615)))
+                (set ai (add ai (const u64 1))))
+              (do)))
+          (do))
+        (if (str.eq a "--iters")
+          (do
+            (if (lt (add ai (const u64 1)) argc)
+              (do
+                (set iters_arg (call parse_u64_or (args.get (add ai (const u64 1)))
+                                (const u64 0)))
+                (set ai (add ai (const u64 1))))
+              (do)))
+          (do))
+        (if (str.eq a "--warmup")
+          (do
+            (if (lt (add ai (const u64 1)) argc)
+              (do
+                (set warmup_arg (call parse_u64_or (args.get (add ai (const u64 1)))
+                                 (const u64 1000)))
+                (set ai (add ai (const u64 1))))
+              (do)))
+          (do))
+        (set ai (add ai (const u64 1)))))
+    (let data (call read_file path))
+    (let count_n (cast wrap u64 (str.load_u32_le data (const u64 0))))
+    (let pos (const u64 4))
+    (let idx (const u64 0))
+    (let hdrs (vec.new_u32 (const u64 400)))
+    (while (lt idx count_n)
+      (do
+        (let kind (cast wrap u32 (str.byte_at data pos)))
+        (set pos (add pos (const u64 1)))
+        (let length (cast wrap u64 (str.load_u32_le data pos)))
+        (set pos (add pos (const u64 4)))
+        (let payload (str.slice data pos length))
+        (set pos (add pos length))
+        (let selected (or (eq only idx)
+                          (eq only (const u64 18446744073709551615))))
+        (if (and (ne kind (const u32 2)) selected)
+          (do
+            (let is_resp (eq kind (const u32 1)))
+            (let n (if (gt iters_arg (const u64 0))
+                       iters_arg
+                       (if (lt length (const u64 100))
+                         (const u64 50000)
+                         (const u64 20000))))
+            (let chk (const u64 0))
+            (let wi (const u64 0))
+            (while (lt wi warmup_arg)
+              (do
+                (set chk (bxor chk (call run_parse payload hdrs is_resp)))
+                (set wi (add wi (const u64 1)))))
+            (let ti (const u64 0))
+            (let t0 (time.monotonic_ns))
+            (while (lt ti n)
+              (do
+                (set chk (bxor chk (call run_parse payload hdrs is_resp)))
+                (set ti (add ti (const u64 1)))))
+            (let t1 (time.monotonic_ns))
+            (let ns (sub t1 t0))
+            (if (eq chk (const u64 999999999999999999))
+              (do (print "chk=") (print chk) (println ""))
+              (do))
+            (print "entry ") (print idx) (print " tool anhttp1_direct")
+            (print " iters ") (print n) (print " ns ") (print ns)
+            (print " len ") (print length) (print " kind ") (print kind)
+            (println ""))
+          (do))
+        (set idx (add idx (const u64 1)))))
+    (vec.free_u32 hdrs)
+    (return (const u32 0))))

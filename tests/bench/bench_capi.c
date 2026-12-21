@@ -5,6 +5,11 @@
  *   - anhttp1: anhttp1_parse_request/response + scalar accessors + free
  *     (the C ABI copies the input internally, allocates the header table and
  *     result carrier, then releases them);
+ *   - anhttp1_parser: reusable parser context (anhttp1_parser_new once,
+ *     then anhttp1_parser_parse_request/response + scalar accessors per
+ *     iteration; the input is copied into the context's reusable buffer);
+ *   - anhttp1_parser_info: same reusable context but the parse call also
+ *     fills anhttp1_result_info (one C call per parse, no accessor calls);
  *   - llhttp: llhttp_init + llhttp_execute stopping at headers complete;
  *   - llhttp_copy: memcpy of the message into a work buffer followed by the
  *     same llhttp parse, so both sides pay an input copy.
@@ -121,6 +126,43 @@ static void prime_anhttp1(const unsigned char *data, size_t len, int kind) {
 }
 
 __attribute__((noinline))
+static void prime_anhttp1_parser_info(anhttp1_parser p,
+                                      const unsigned char *data, size_t len,
+                                      int kind) {
+    anhttp1_result_info info;
+    int64_t rc = kind == 0
+                     ? anhttp1_parser_parse_request_info(p, data, len, 100, &info)
+                     : anhttp1_parser_parse_response_info(p, data, len, 100,
+                                                          false, false, &info);
+    if (rc == 0) {
+        g_sink ^= info.head_len;
+    }
+}
+
+__attribute__((noinline))
+static uint64_t run_anhttp1_parser_info_once(anhttp1_parser p,
+                                             const unsigned char *data,
+                                             size_t len, int kind) {
+    anhttp1_result_info info;
+    int64_t rc = kind == 0
+                     ? anhttp1_parser_parse_request_info(p, data, len, 100, &info)
+                     : anhttp1_parser_parse_response_info(p, data, len, 100,
+                                                          false, false, &info);
+    uint64_t chk = (uint64_t)rc;
+    if (rc == 0) {
+        chk ^= (uint64_t)info.status;
+        chk ^= (uint64_t)info.err << 2;
+        chk ^= info.head_len << 3;
+        chk ^= info.body_kind << 5;
+        chk ^= info.header_count << 7;
+        chk ^= info.method_len << 11;
+        chk ^= info.target_len << 13;
+        chk ^= info.reason_len << 17;
+    }
+    return chk;
+}
+
+__attribute__((noinline))
 static void prime_llhttp(const unsigned char *data, size_t len, int kind,
                          unsigned char *work, int do_copy) {
     if (do_copy) memcpy(work, data, len);
@@ -150,6 +192,40 @@ static uint64_t run_anhttp1_once(const unsigned char *data, size_t len, int kind
         chk ^= anhttp1_result_target_len((int64_t)h) << 13;
         chk ^= anhttp1_result_reason_len((int64_t)h) << 17;
         anhttp1_result_free((int64_t)h);
+    }
+    return chk;
+}
+
+__attribute__((noinline))
+static void prime_anhttp1_parser(anhttp1_parser p, const unsigned char *data,
+                                 size_t len, int kind) {
+    int64_t rc = kind == 0
+                     ? anhttp1_parser_parse_request(p, data, len, 100)
+                     : anhttp1_parser_parse_response(p, data, len, 100, false,
+                                                     false);
+    if (rc == 0) {
+        g_sink ^= anhttp1_parser_head_len(p);
+    }
+}
+
+__attribute__((noinline))
+static uint64_t run_anhttp1_parser_once(anhttp1_parser p,
+                                        const unsigned char *data, size_t len,
+                                        int kind) {
+    int64_t rc = kind == 0
+                     ? anhttp1_parser_parse_request(p, data, len, 100)
+                     : anhttp1_parser_parse_response(p, data, len, 100, false,
+                                                     false);
+    uint64_t chk = (uint64_t)rc;
+    if (rc == 0) {
+        chk ^= (uint64_t)anhttp1_parser_status(p);
+        chk ^= (uint64_t)anhttp1_parser_err(p) << 2;
+        chk ^= anhttp1_parser_head_len(p) << 3;
+        chk ^= anhttp1_parser_body_kind(p) << 5;
+        chk ^= anhttp1_parser_header_count(p) << 7;
+        chk ^= anhttp1_parser_method_len(p) << 11;
+        chk ^= anhttp1_parser_target_len(p) << 13;
+        chk ^= anhttp1_parser_reason_len(p) << 17;
     }
     return chk;
 }
@@ -220,8 +296,9 @@ int main(int argc, char **argv) {
         prime_anhttp1(payload, len, kind);
         prime_llhttp(payload, len, kind, work, 0);
         prime_llhttp(payload, len, kind, work, 1);
-        const char *names[3] = {"anhttp1", "llhttp", "llhttp_copy"};
-        for (int m = 0; m < 3; m++) {
+        const char *names[5] = {"anhttp1", "anhttp1_parser",
+                            "anhttp1_parser_info", "llhttp", "llhttp_copy"};
+        for (int m = 0; m < 5; m++) {
             if (strcmp(mode, "all") && strcmp(mode, names[m])) continue;
             uint64_t chk = 0;
             if (m == 0) {
@@ -238,8 +315,44 @@ int main(int argc, char **argv) {
                 printf("entry %u tool %s iters %llu ns %llu len %u kind %u\n",
                        idx, names[m], (unsigned long long)n,
                        (unsigned long long)ns, len, kind);
+            } else if (m == 1 || m == 2) {
+                anhttp1_parser p = anhttp1_parser_new();
+                if (p <= 0) return 2;
+                if (m == 1) {
+                    prime_anhttp1_parser(p, payload, len, kind);
+                    for (uint64_t i = 0; i < w; i++)
+                        chk ^= run_anhttp1_parser_once(p, payload, len, kind);
+                    struct timespec t0, t1;
+                    clock_gettime(CLOCK_MONOTONIC, &t0);
+                    for (uint64_t i = 0; i < n; i++)
+                        chk ^= run_anhttp1_parser_once(p, payload, len, kind);
+                    clock_gettime(CLOCK_MONOTONIC, &t1);
+                    uint64_t ns = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
+                                  (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+                    anhttp1_parser_free(p);
+                    g_sink ^= chk;
+                    printf("entry %u tool %s iters %llu ns %llu len %u kind %u\n",
+                           idx, names[m], (unsigned long long)n,
+                           (unsigned long long)ns, len, kind);
+                } else {
+                    prime_anhttp1_parser_info(p, payload, len, kind);
+                    for (uint64_t i = 0; i < w; i++)
+                        chk ^= run_anhttp1_parser_info_once(p, payload, len, kind);
+                    struct timespec t0, t1;
+                    clock_gettime(CLOCK_MONOTONIC, &t0);
+                    for (uint64_t i = 0; i < n; i++)
+                        chk ^= run_anhttp1_parser_info_once(p, payload, len, kind);
+                    clock_gettime(CLOCK_MONOTONIC, &t1);
+                    uint64_t ns = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
+                                  (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+                    anhttp1_parser_free(p);
+                    g_sink ^= chk;
+                    printf("entry %u tool %s iters %llu ns %llu len %u kind %u\n",
+                           idx, names[m], (unsigned long long)n,
+                           (unsigned long long)ns, len, kind);
+                }
             } else {
-                int do_copy = (m == 2);
+                int do_copy = (m == 4);
                 for (uint64_t i = 0; i < w; i++)
                     chk ^= run_llhttp_once(payload, len, kind, work, do_copy);
                 struct timespec t0, t1;

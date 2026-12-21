@@ -59,11 +59,12 @@ check:
 	$(ANLANGC) check src/capi.anl
 	$(ANLANGC) check tests/logic_test.anl
 	$(ANLANGC) check tests/bench/bench_anhttp1.anl
+	$(ANLANGC) check tests/bench/bench_capi_direct.anl
 
 lib: $(BUILD)/libanhttp1.so
 
 $(BUILD)/libanhttp1.so: $(LIBSRC) include/anhttp1.h | prepare
-	$(ANLANGC) build --shared src/capi.anl -o $@
+	$(ANLANGC) build --cpu $(CPU) --shared src/capi.anl -o $@
 
 capi-smoke: lib
 	python3 tests/capi_smoke.py
@@ -82,6 +83,8 @@ bench-capi: lib prepare
 		$(CC) -O3 -g -Iinclude -I$(LLHTTP_DIR)/include tests/bench/bench_capi.c \
 			$(LLHTTP_DIR)/src/llhttp.c $(LLHTTP_DIR)/src/api.c $(LLHTTP_DIR)/src/http.c \
 			-L$(BUILD) -lanhttp1 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/bench_capi && \
+		$(ANLANGC) build --cpu $(CPU) tests/bench/bench_capi_direct.anl \
+			-o $(BUILD)/bench_capi_direct && \
 		python3 tests/bench/messages.py tests/bench/messages.bin && \
 		python3 tests/bench/bench_capi.py; \
 	else \
