@@ -330,6 +330,236 @@ int64_t anhttp1_chunked_feed(int64_t decoder, const uint8_t *data, size_t len,
                              size_t *rest_out);
 void anhttp1_chunked_free(int64_t decoder);
 
+
+/*
+ * Full streaming HTTP/1 message parser (llhttp 9.5.0-compatible semantics,
+ * including all 11 LENIENT_* flags).  The parser consumes one message (or a
+ * pipelined stream of messages) across arbitrary feed boundaries and reports
+ * events through a poll queue (anhttp1_stream_event_next).
+ *
+ * Body, chunk extension and upgrade event data pointers are borrowed directly
+ * from the buffer passed to anhttp1_stream_feed(): they are valid only while
+ * that caller buffer remains unchanged and alive.  Header, method, URL,
+ * status, trailer and start-line event pointers are borrowed from the
+ * parser's internal arena and remain valid until the next
+ * anhttp1_stream_feed(), anhttp1_stream_reset() or anhttp1_stream_free().
+ * Events are discarded at the start of each new feed; drain the queue after
+ * every feed before feeding more bytes.
+ */
+
+typedef int64_t anhttp1_stream;
+
+typedef enum anhttp1_type {
+    ANHTTP1_STREAM_BOTH = 0,
+    ANHTTP1_STREAM_REQUEST = 1,
+    ANHTTP1_STREAM_RESPONSE = 2
+} anhttp1_type;
+
+typedef enum anhttp1_stream_status {
+    ANHTTP1_STREAM_OK = 0,
+    ANHTTP1_STREAM_PAUSED = 1,
+    ANHTTP1_STREAM_PAUSED_UPGRADE = 2,
+    ANHTTP1_STREAM_PAUSED_H2_UPGRADE = 3,
+    ANHTTP1_STREAM_ERROR = 4
+} anhttp1_stream_status;
+
+/* llhttp-compatible errno values plus anhttp1 limit errors >= 100. */
+typedef enum anhttp1_errno {
+    ANHTTP1_ERRNO_OK = 0,
+    ANHTTP1_ERRNO_INTERNAL = 1,
+    ANHTTP1_ERRNO_STRICT = 2,
+    ANHTTP1_ERRNO_LF_EXPECTED = 3,
+    ANHTTP1_ERRNO_UNEXPECTED_CONTENT_LENGTH = 4,
+    ANHTTP1_ERRNO_CLOSED_CONNECTION = 5,
+    ANHTTP1_ERRNO_INVALID_METHOD = 6,
+    ANHTTP1_ERRNO_INVALID_URL = 7,
+    ANHTTP1_ERRNO_INVALID_CONSTANT = 8,
+    ANHTTP1_ERRNO_INVALID_VERSION = 9,
+    ANHTTP1_ERRNO_INVALID_HEADER_TOKEN = 10,
+    ANHTTP1_ERRNO_INVALID_CONTENT_LENGTH = 11,
+    ANHTTP1_ERRNO_INVALID_CHUNK_SIZE = 12,
+    ANHTTP1_ERRNO_INVALID_STATUS = 13,
+    ANHTTP1_ERRNO_INVALID_EOF_STATE = 14,
+    ANHTTP1_ERRNO_INVALID_TRANSFER_ENCODING = 15,
+    ANHTTP1_ERRNO_CB_MESSAGE_BEGIN = 16,
+    ANHTTP1_ERRNO_CB_HEADERS_COMPLETE = 17,
+    ANHTTP1_ERRNO_CB_MESSAGE_COMPLETE = 18,
+    ANHTTP1_ERRNO_CB_CHUNK_HEADER = 19,
+    ANHTTP1_ERRNO_CB_CHUNK_COMPLETE = 20,
+    ANHTTP1_ERRNO_PAUSED = 21,
+    ANHTTP1_ERRNO_PAUSED_UPGRADE = 22,
+    ANHTTP1_ERRNO_PAUSED_H2_UPGRADE = 23,
+    ANHTTP1_ERRNO_USER = 24,
+    ANHTTP1_ERRNO_CR_EXPECTED = 25,
+    ANHTTP1_ERRNO_CB_URL_COMPLETE = 26,
+    ANHTTP1_ERRNO_CB_STATUS_COMPLETE = 27,
+    ANHTTP1_ERRNO_CB_HEADER_FIELD_COMPLETE = 28,
+    ANHTTP1_ERRNO_CB_HEADER_VALUE_COMPLETE = 29,
+    ANHTTP1_ERRNO_UNEXPECTED_SPACE = 30,
+    ANHTTP1_ERRNO_CB_RESET = 31,
+    ANHTTP1_ERRNO_CB_METHOD_COMPLETE = 32,
+    ANHTTP1_ERRNO_CB_VERSION_COMPLETE = 33,
+    ANHTTP1_ERRNO_CB_CHUNK_EXTENSION_NAME_COMPLETE = 34,
+    ANHTTP1_ERRNO_CB_CHUNK_EXTENSION_VALUE_COMPLETE = 35,
+    ANHTTP1_ERRNO_CB_PROTOCOL_COMPLETE = 38,
+    ANHTTP1_ERRNO_LIMIT_HEADER_BYTES = 100,
+    ANHTTP1_ERRNO_LIMIT_HEADERS = 101,
+    ANHTTP1_ERRNO_LIMIT_LINE = 102,
+    ANHTTP1_ERRNO_LIMIT_BODY = 103
+} anhttp1_errno;
+
+typedef enum anhttp1_flags {
+    ANHTTP1_F_CONNECTION_KEEP_ALIVE = 0x1,
+    ANHTTP1_F_CONNECTION_CLOSE = 0x2,
+    ANHTTP1_F_CONNECTION_UPGRADE = 0x4,
+    ANHTTP1_F_CHUNKED = 0x8,
+    ANHTTP1_F_UPGRADE = 0x10,
+    ANHTTP1_F_CONTENT_LENGTH = 0x20,
+    ANHTTP1_F_SKIPBODY = 0x40,
+    ANHTTP1_F_TRAILING = 0x80,
+    ANHTTP1_F_TRANSFER_ENCODING = 0x200
+} anhttp1_flags;
+
+typedef enum anhttp1_lenient_flags {
+    ANHTTP1_LENIENT_HEADERS = 0x1,
+    ANHTTP1_LENIENT_CHUNKED_LENGTH = 0x2,
+    ANHTTP1_LENIENT_KEEP_ALIVE = 0x4,
+    ANHTTP1_LENIENT_TRANSFER_ENCODING = 0x8,
+    ANHTTP1_LENIENT_VERSION = 0x10,
+    ANHTTP1_LENIENT_DATA_AFTER_CLOSE = 0x20,
+    ANHTTP1_LENIENT_OPTIONAL_LF_AFTER_CR = 0x40,
+    ANHTTP1_LENIENT_OPTIONAL_CRLF_AFTER_CHUNK = 0x80,
+    ANHTTP1_LENIENT_OPTIONAL_CR_BEFORE_LF = 0x100,
+    ANHTTP1_LENIENT_SPACES_AFTER_CHUNK_SIZE = 0x200,
+    ANHTTP1_LENIENT_HEADER_VALUE_RELAXED = 0x400
+} anhttp1_lenient_flags;
+
+typedef enum anhttp1_method {
+    ANHTTP1_METHOD_DELETE = 0, ANHTTP1_METHOD_GET = 1, ANHTTP1_METHOD_HEAD = 2,
+    ANHTTP1_METHOD_POST = 3, ANHTTP1_METHOD_PUT = 4, ANHTTP1_METHOD_CONNECT = 5,
+    ANHTTP1_METHOD_OPTIONS = 6, ANHTTP1_METHOD_TRACE = 7, ANHTTP1_METHOD_COPY = 8,
+    ANHTTP1_METHOD_LOCK = 9, ANHTTP1_METHOD_MKCOL = 10, ANHTTP1_METHOD_MOVE = 11,
+    ANHTTP1_METHOD_PROPFIND = 12, ANHTTP1_METHOD_PROPPATCH = 13,
+    ANHTTP1_METHOD_SEARCH = 14, ANHTTP1_METHOD_UNLOCK = 15, ANHTTP1_METHOD_BIND = 16,
+    ANHTTP1_METHOD_REBIND = 17, ANHTTP1_METHOD_UNBIND = 18, ANHTTP1_METHOD_ACL = 19,
+    ANHTTP1_METHOD_REPORT = 20, ANHTTP1_METHOD_MKACTIVITY = 21,
+    ANHTTP1_METHOD_CHECKOUT = 22, ANHTTP1_METHOD_MERGE = 23,
+    ANHTTP1_METHOD_MSEARCH = 24, ANHTTP1_METHOD_NOTIFY = 25,
+    ANHTTP1_METHOD_SUBSCRIBE = 26, ANHTTP1_METHOD_UNSUBSCRIBE = 27,
+    ANHTTP1_METHOD_PATCH = 28, ANHTTP1_METHOD_PURGE = 29,
+    ANHTTP1_METHOD_MKCALENDAR = 30, ANHTTP1_METHOD_LINK = 31,
+    ANHTTP1_METHOD_UNLINK = 32, ANHTTP1_METHOD_SOURCE = 33, ANHTTP1_METHOD_PRI = 34,
+    ANHTTP1_METHOD_DESCRIBE = 35, ANHTTP1_METHOD_ANNOUNCE = 36,
+    ANHTTP1_METHOD_SETUP = 37, ANHTTP1_METHOD_PLAY = 38, ANHTTP1_METHOD_PAUSE = 39,
+    ANHTTP1_METHOD_TEARDOWN = 40, ANHTTP1_METHOD_GET_PARAMETER = 41,
+    ANHTTP1_METHOD_SET_PARAMETER = 42, ANHTTP1_METHOD_REDIRECT = 43,
+    ANHTTP1_METHOD_RECORD = 44, ANHTTP1_METHOD_FLUSH = 45, ANHTTP1_METHOD_QUERY = 46
+} anhttp1_method;
+
+typedef enum anhttp1_event_type {
+    ANHTTP1_EVT_MESSAGE_BEGIN = 1,
+    ANHTTP1_EVT_METHOD = 2,
+    ANHTTP1_EVT_URL = 3,
+    ANHTTP1_EVT_STATUS = 4,
+    ANHTTP1_EVT_PROTOCOL = 5,
+    ANHTTP1_EVT_VERSION = 6,
+    ANHTTP1_EVT_HEADER_FIELD = 7,
+    ANHTTP1_EVT_HEADER_VALUE = 8,
+    ANHTTP1_EVT_HEADER_FIELD_COMPLETE = 9,
+    ANHTTP1_EVT_HEADER_VALUE_COMPLETE = 10,
+    ANHTTP1_EVT_HEADERS_COMPLETE = 11,
+    ANHTTP1_EVT_BODY = 12,
+    ANHTTP1_EVT_BODY_END = 13,
+    ANHTTP1_EVT_CHUNK_HEADER = 14,
+    ANHTTP1_EVT_CHUNK_COMPLETE = 15,
+    ANHTTP1_EVT_CHUNK_EXTENSION_NAME = 16,
+    ANHTTP1_EVT_CHUNK_EXTENSION_NAME_COMPLETE = 17,
+    ANHTTP1_EVT_CHUNK_EXTENSION_VALUE = 18,
+    ANHTTP1_EVT_CHUNK_EXTENSION_VALUE_COMPLETE = 19,
+    ANHTTP1_EVT_TRAILER_FIELD = 20,
+    ANHTTP1_EVT_TRAILER_VALUE = 21,
+    ANHTTP1_EVT_MESSAGE_COMPLETE = 22,
+    ANHTTP1_EVT_UPGRADE = 23,
+    ANHTTP1_EVT_FINISH = 24,
+    ANHTTP1_EVT_ERROR = 25,
+    ANHTTP1_EVT_PAUSED = 26,
+    ANHTTP1_EVT_RESUMED = 27,
+    ANHTTP1_EVT_RESET = 28,
+    ANHTTP1_EVT_PROTOCOL_COMPLETE = 29,
+    ANHTTP1_EVT_URL_COMPLETE = 30,
+    ANHTTP1_EVT_METHOD_COMPLETE = 31,
+    ANHTTP1_EVT_VERSION_COMPLETE = 32,
+    ANHTTP1_EVT_STATUS_COMPLETE = 33
+} anhttp1_event_type;
+
+typedef struct anhttp1_event {
+    uint64_t type;
+    uint32_t flags;
+    uint32_t method;
+    const uint8_t *data;
+    size_t len;
+    uint64_t aux;
+    uint64_t aux2;
+} anhttp1_event;
+
+anhttp1_stream anhttp1_stream_new(uint64_t type);
+void anhttp1_stream_free(anhttp1_stream parser);
+void anhttp1_stream_reset(anhttp1_stream parser);
+void anhttp1_stream_set_lenient_mask(anhttp1_stream parser, uint64_t mask);
+uint64_t anhttp1_stream_get_lenient_mask(anhttp1_stream parser);
+void anhttp1_stream_set_lenient_headers(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_chunked_length(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_keep_alive(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_transfer_encoding(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_version(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_data_after_close(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_optional_lf_after_cr(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_optional_crlf_after_chunk(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_optional_cr_before_lf(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_spaces_after_chunk_size(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_lenient_header_value_relaxed(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_limits(anhttp1_stream parser, uint64_t max_headers,
+                               uint64_t max_header_bytes, uint64_t max_line_bytes,
+                               uint64_t max_body_bytes);
+void anhttp1_stream_set_skip_body(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_connect_request(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_allow_extension_methods(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_method(anhttp1_stream parser, uint64_t method);
+
+int64_t anhttp1_stream_feed(anhttp1_stream parser, const uint8_t *data,
+                            size_t len, size_t *consumed);
+int64_t anhttp1_stream_finish(anhttp1_stream parser);
+void anhttp1_stream_pause(anhttp1_stream parser);
+void anhttp1_stream_resume(anhttp1_stream parser);
+void anhttp1_stream_resume_after_upgrade(anhttp1_stream parser);
+
+int64_t anhttp1_stream_errno(anhttp1_stream parser);
+uint64_t anhttp1_stream_error_pos(anhttp1_stream parser);
+uint64_t anhttp1_stream_error_pos_feed(anhttp1_stream parser);
+uint64_t anhttp1_stream_error_stage(anhttp1_stream parser);
+uint64_t anhttp1_stream_phase(anhttp1_stream parser);
+uint64_t anhttp1_stream_pause_kind(anhttp1_stream parser);
+uint64_t anhttp1_stream_type(anhttp1_stream parser);
+uint64_t anhttp1_stream_http_major(anhttp1_stream parser);
+uint64_t anhttp1_stream_http_minor(anhttp1_stream parser);
+uint64_t anhttp1_stream_method(anhttp1_stream parser);
+uint64_t anhttp1_stream_http_status(anhttp1_stream parser);
+uint64_t anhttp1_stream_upgrade(anhttp1_stream parser);
+uint64_t anhttp1_stream_flags(anhttp1_stream parser);
+uint64_t anhttp1_stream_content_length(anhttp1_stream parser);
+uint64_t anhttp1_stream_should_keep_alive(anhttp1_stream parser);
+uint64_t anhttp1_stream_message_needs_eof(anhttp1_stream parser);
+uint64_t anhttp1_stream_event_count(anhttp1_stream parser);
+uint64_t anhttp1_stream_event_cursor(anhttp1_stream parser);
+int64_t anhttp1_stream_event_next(anhttp1_stream parser, anhttp1_event *out);
+
+int64_t anhttp1_stream_error_reason(anhttp1_stream parser, uint8_t *out,
+                                    size_t cap, size_t *out_len);
+int64_t anhttp1_stream_errno_name(int64_t errno_code, uint8_t *out,
+                                  size_t cap, size_t *out_len);
+int64_t anhttp1_stream_method_name(uint64_t method, uint8_t *out,
+                                   size_t cap, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

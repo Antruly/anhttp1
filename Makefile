@@ -12,7 +12,7 @@ export ANLANG_INCLUDE_PATH ANLANG_CLANG
 
 BUILD := build
 
-LIBSRC := src/capi.anl src/model.anl src/api.anl src/parse.anl src/scan.anl src/chunked.anl
+LIBSRC := src/capi.anl src/model.anl src/api.anl src/parse.anl src/scan.anl src/chunked.anl src/hdefs.anl src/hparse.anl src/http1.anl
 .PHONY: all build build-diff build-bench check fmt test diff-test split-test llhttp-oracle llhttp-diff bench lib capi-smoke capi-test bench-capi clean
 
 all: build

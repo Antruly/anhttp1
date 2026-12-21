@@ -13,6 +13,34 @@
   (import "chunked.anl"
     (only chunked_new chunked_keeping_trailers
           chunked_decode chunked_free))
+  (import "http1.anl"
+    (only ev_rec http1_new http1_free http1_reset
+          http1_set_lenient_mask http1_get_lenient_mask
+          http1_set_limits http1_set_skip_body http1_set_connect_request
+          http1_set_allow_ext_method http1_set_method
+          http1_feed http1_finish http1_pause http1_resume
+          http1_resume_after_upgrade http1_last_consumed
+          http1_errno http1_error_reason http1_error_pos http1_error_pos_feed
+          http1_error_stage http1_phase http1_pause_kind http1_type
+          http1_http_major http1_http_minor http1_method http1_status_code
+          http1_upgrade http1_flags http1_content_length
+          http1_should_keep_alive http1_message_needs_eof
+          http1_event_count http1_event_cursor http1_event_next
+          http1_event_get))
+  (import "hdefs.anl"
+    (only errno_name evt_message_begin evt_method evt_url evt_status
+          evt_protocol evt_version evt_header_field evt_header_value
+          evt_header_field_complete evt_header_value_complete
+          evt_headers_complete evt_body evt_body_end evt_chunk_header
+          evt_chunk_complete evt_chunk_ext_name evt_chunk_ext_name_complete
+          evt_chunk_ext_value evt_chunk_ext_value_complete
+          evt_trailer_field evt_trailer_value evt_message_complete
+          evt_upgrade evt_finish evt_error evt_paused evt_resumed evt_reset
+          len_headers len_chunked_length len_keep_alive len_transfer_encoding
+          len_version len_data_after_close len_optional_lf_after_cr
+          len_optional_crlf_after_chunk len_optional_cr_before_lf
+          len_spaces_after_chunk_size len_header_value_relaxed))
+  (import "hparse.anl" (only method_name))
 
   ;; ------------------------------------------------------------------
   ;; ABI constants (kept in sync with include/anhttp1.h)
@@ -1317,5 +1345,270 @@
     (return (call parser_copy_header_part parser idx (const bool true)
               out cap out_len)))
 
+  ;; ------------------------------------------------------------------
+  ;; Streaming parser C ABI (see include/anhttp1.h and docs/C_API.md)
+  ;; ------------------------------------------------------------------
+
+  (fn out_store_u64
+    (params (out (rawptr-mut u8)) (off u64) (v u64))
+    (ret unit)
+    (effects)
+    (safety unsafe)
+    (let p (ptr.from_u64 u64 (add (ptr.to_u64 out) off)))
+    (ptr.store p v)
+    (return (const unit)))
+
+  (fn anhttp1_stream_new
+    (doc "Create a full streaming parser context. type: 0 both, 1 request, 2 response.")
+    (params (ptype u64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (return (call http1_new ptype (const bool false) (const bool false) (const bool false))))
+
+  (fn anhttp1_stream_free
+    (params (parser i64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (call http1_free parser)
+    (return (const unit)))
+
+  (fn anhttp1_stream_reset
+    (params (parser i64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (call http1_reset parser)
+    (return (const unit)))
+
+  (fn anhttp1_stream_set_lenient_mask
+    (params (parser i64) (mask u64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (call http1_set_lenient_mask parser mask)
+    (return (const unit)))
+
+  (fn anhttp1_stream_get_lenient_mask
+    (params (parser i64))
+    (ret u64)
+    (effects alloc)
+    (export c)
+    (return (call http1_get_lenient_mask parser)))
+
+  (fn stream_len_bit
+    (params (parser i64) (bit u64) (enabled bool))
+    (ret unit)
+    (effects alloc)
+    (let m (call http1_get_lenient_mask parser))
+    (if enabled
+      (do (call http1_set_lenient_mask parser (bor m bit)))
+      (do (call http1_set_lenient_mask parser (band m (bitnot bit)))))
+    (return (const unit)))
+
+  (fn anhttp1_stream_set_lenient_headers
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_headers) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_chunked_length
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_chunked_length) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_keep_alive
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_keep_alive) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_transfer_encoding
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_transfer_encoding) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_version
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_version) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_data_after_close
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_data_after_close) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_optional_lf_after_cr
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_optional_lf_after_cr) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_optional_crlf_after_chunk
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_optional_crlf_after_chunk) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_optional_cr_before_lf
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_optional_cr_before_lf) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_spaces_after_chunk_size
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_spaces_after_chunk_size) enabled) (return (const unit)))
+  (fn anhttp1_stream_set_lenient_header_value_relaxed
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call stream_len_bit parser (call len_header_value_relaxed) enabled) (return (const unit)))
+
+  (fn anhttp1_stream_set_limits
+    (params (parser i64) (max_headers u64) (max_header_bytes u64)
+            (max_line_bytes u64) (max_body_bytes u64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (call http1_set_limits parser max_headers max_header_bytes max_line_bytes max_body_bytes)
+    (return (const unit)))
+
+  (fn anhttp1_stream_set_skip_body
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call http1_set_skip_body parser enabled) (return (const unit)))
+
+  (fn anhttp1_stream_set_connect_request
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call http1_set_connect_request parser enabled) (return (const unit)))
+
+  (fn anhttp1_stream_set_allow_extension_methods
+    (params (parser i64) (enabled bool)) (ret unit) (effects alloc) (export c)
+    (call http1_set_allow_ext_method parser enabled) (return (const unit)))
+
+  (fn anhttp1_stream_set_method
+    (params (parser i64) (method u64)) (ret unit) (effects alloc) (export c)
+    (call http1_set_method parser method) (return (const unit)))
+
+  (fn anhttp1_stream_feed
+    (doc "Feed input bytes; returns stream status 0..4 (negative = invalid/no memory).")
+    (params (parser i64) (data (rawptr u8)) (len u64) (consumed (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (le parser (const i64 0)) (do (return (const i64 -1))) (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (const i64 -1)))
+      (do))
+    (if (gt len (call max_input_len))
+      (do (return (const i64 -1)))
+      (do))
+    (let r (call http1_feed parser data len))
+    (if (lt r (const i64 0))
+      (do (return r))
+      (do))
+    (if (not (ptr.is_null consumed))
+      (do (ptr.store consumed (call http1_last_consumed parser)))
+      (do))
+    (return r))
+
+  (fn anhttp1_stream_finish
+    (doc "Signal EOF; returns 0, 14 (invalid EOF state), or -1.")
+    (params (parser i64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (return (call http1_finish parser)))
+
+  (fn anhttp1_stream_pause
+    (params (parser i64)) (ret unit) (effects alloc) (export c)
+    (call http1_pause parser) (return (const unit)))
+  (fn anhttp1_stream_resume
+    (params (parser i64)) (ret unit) (effects alloc) (export c)
+    (call http1_resume parser) (return (const unit)))
+  (fn anhttp1_stream_resume_after_upgrade
+    (params (parser i64)) (ret unit) (effects alloc) (export c)
+    (call http1_resume_after_upgrade parser) (return (const unit)))
+
+  (fn anhttp1_stream_errno
+    (params (parser i64)) (ret i64) (effects alloc) (export c)
+    (return (call http1_errno parser)))
+  (fn anhttp1_stream_error_pos
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_error_pos parser)))
+  (fn anhttp1_stream_error_pos_feed
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_error_pos_feed parser)))
+  (fn anhttp1_stream_error_stage
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_error_stage parser)))
+  (fn anhttp1_stream_phase
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_phase parser)))
+  (fn anhttp1_stream_pause_kind
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_pause_kind parser)))
+  (fn anhttp1_stream_type
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_type parser)))
+  (fn anhttp1_stream_http_major
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_http_major parser)))
+  (fn anhttp1_stream_http_minor
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_http_minor parser)))
+  (fn anhttp1_stream_method
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_method parser)))
+  (fn anhttp1_stream_http_status
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_status_code parser)))
+  (fn anhttp1_stream_upgrade
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_upgrade parser)))
+  (fn anhttp1_stream_flags
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_flags parser)))
+  (fn anhttp1_stream_content_length
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_content_length parser)))
+  (fn anhttp1_stream_should_keep_alive
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_should_keep_alive parser)))
+  (fn anhttp1_stream_message_needs_eof
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_message_needs_eof parser)))
+  (fn anhttp1_stream_event_count
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_event_count parser)))
+  (fn anhttp1_stream_event_cursor
+    (params (parser i64)) (ret u64) (effects alloc) (export c)
+    (return (call http1_event_cursor parser)))
+  (fn anhttp1_stream_event_next
+    (doc "Pop the next queued event into *out; returns 1 if an event was written, 0 if empty, -1 invalid.")
+    (params (parser i64) (out (rawptr-mut u8)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (or (le parser (const i64 0)) (ptr.is_null out))
+      (do (return (const i64 -1)))
+      (do))
+    (let cur (call http1_event_cursor parser))
+    (let cnt (call http1_event_count parser))
+    (if (ge cur cnt) (do (return (const i64 0))) (do))
+    (let ev (call http1_event_get parser cur))
+    (call out_store_u64 out (const u64 0) (get ev etype))
+    (let fm (bor (band (get ev flags) (const u64 4294967295))
+                (shl (band (get ev method) (const u64 4294967295)) (const u64 32))))
+    (call out_store_u64 out (const u64 8) fm)
+    (call out_store_u64 out (const u64 16) (get ev data))
+    (call out_store_u64 out (const u64 24) (get ev len))
+    (call out_store_u64 out (const u64 32) (get ev aux))
+    (call out_store_u64 out (const u64 40) (get ev aux2))
+    (drop ev)
+    (let adv (call http1_event_next parser))
+    (return (select (eq adv (const u64 1)) (const i64 1) (const i64 0))))
+
+  (fn anhttp1_stream_error_reason
+    (params (parser i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_from_string (call http1_error_reason parser) out cap out_len)))
+
+  (fn anhttp1_stream_errno_name
+    (params (code i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_from_string (call errno_name code) out cap out_len)))
+
+  (fn anhttp1_stream_method_name
+    (params (method u64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_from_string (call method_name method) out cap out_len)))
 
 )
