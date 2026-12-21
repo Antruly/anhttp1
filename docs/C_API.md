@@ -799,8 +799,8 @@ SIMD header classifier and are not claimed to meet the ≥2× target.
   not meet the ≥2× llhttp target by itself; the reusable parser context is the
   optimized head-only C ABI path. In the full-message streaming benchmark
   (`docs/BENCHMARKS.md`, raw data in `results/`) **2/12** workloads met the
-  ≥2× target in the recorded 3×15 run (`big_100_headers` 2.70x, `browser_req`
-  2.02x; the remaining ten are 0.21x–1.34x, with structural event-queue drain
+  ≥2× target in the recorded 3×15 run (`big_100_headers` 2.99x, `browser_req`
+  2.01x; the remaining ten are 0.16x–1.35x, with structural event-queue drain
   floors documented there). The portable `CPU=baseline` library build is not
   covered by the native benchmark numbers.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is

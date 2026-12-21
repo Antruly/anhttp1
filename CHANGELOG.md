@@ -24,8 +24,10 @@ Entries are generated from conventional commit subjects.
   compares event traces against llhttp 9.5.0 (7105 whole-feed exact, 39 flag
   matrix exact, 700 mask sample exact, 528 split normalized exact + 13
   `split_error_span` whitelisted, 0 unexpected); `tests/stream_api.py` now has
-  158 C ABI checks (batch `event_buffer` vs per-event poll equivalence across
-  strict/lenient/chunked/upgrade/pipelined/error and 4 KiB body slices) and
+  180 C ABI checks (batch `event_buffer` vs per-event poll equivalence across
+  strict/lenient/chunked/upgrade/pipelined/error and 4 KiB body slices, plus
+  mixed-case Host, a 300-byte header head and a 140-header event-buffer growth
+  case) and
   `tests/capi_c_smoke.c` 89 checks; `tests/logic_test.anl` adds direct AnLang
   streaming module feed/event assertions. Added `make bench-stream`
   / `tests/bench/bench_stream.c` + `bench_stream.py` over twelve full-message
@@ -70,6 +72,16 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Full streaming optimization round: added a fused single-feed strict
+  scan/event-emission path, inlined line/head helpers, a 512-event default
+  event buffer, one-copy head growth up to 8 KiB, first-byte special-header
+  guards, hoisted nibble tables and an out-of-line tail scanner, plus new
+  batch-vs-poll API tests. Final 3x15 run (`results/`, load ~5.5): 2/12
+  workloads ≥2× (`big_100_headers` 2.99x, `browser_req` 2.01x); all twelve
+  wall times improved over the previous run (remaining ten 0.16x–1.35x),
+  Callgrind Ir 1,838–55,463 vs llhttp 748–67,213 (browser 1.96x, big_100
+  2.52x), with fixed event-queue drain floors documented in
+  `docs/BENCHMARKS.md`.
 - Streaming performance round: zero-copy head views (`bytes.as_string`), raw
   state-pointer hot paths, compact fast-head event emission (SIMD colon scan,
   header-name length prefilter, fast single-token Connection handling,

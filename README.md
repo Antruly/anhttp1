@@ -259,7 +259,7 @@ cross-check baseline is **llhttp 9.5.0 strict mode**.
   streaming parser event-level diff vs llhttp 9.5.0: **7105 whole-feed
   records exact**, **39-record lenient-flag matrix exact**, **700 random-mask
   records exact**, **528 split-feed normalized exact** + 13 whitelisted
-  `split_error_span`, **0 unexpected**. `tests/stream_api.py`: 158 C ABI
+  `split_error_span`, **0 unexpected**. `tests/stream_api.py`: 180 C ABI
   checks PASS (including batch `event_buffer` vs per-event `event_next` event-flow
   equivalence across strict/lenient/chunked/upgrade/pipelined/error and 4 KiB
   body slices); `tests/capi_c_smoke.c`: 89 checks PASS.
@@ -310,18 +310,20 @@ workloads (`minimal_get`, `browser_req`, `big_100_headers`, `post_cl`,
 `post_chunked`, `chunked_decode_4k`, `response_reason`, `pipelined_10`,
 `upgrade_ws`, `body_1m_stream`, `lenient_flags`, `error_early`) with 3 passes ×
 15 alternating rounds (45 samples per tool/message, `taskset -c 0`) against
-llhttp 9.5.0. In the recorded run (shared-host load ~8.2/7.6/7.5) **2/12
-workloads met the ≥2× target**: `big_100_headers` 2.70x and `browser_req`
-2.02x (min-ratio 1.89x); the other ten ranged 0.21x–1.34x (`response_reason`
-1.34x, `post_cl` 0.95x, `post_chunked` 0.93x, `chunked_decode_4k` 0.89x,
-`upgrade_ws` 0.92x, `pipelined_10` 0.86x, `minimal_get` 0.70x, `lenient_flags`
-0.68x, `body_1m_stream` 0.58x, `error_early` 0.21x), with Callgrind Ir ratios
-0.18x–1.92x. This round cut per-workload cost by 2–3.6× on lenient, chunked and
-body streaming via direct event spans, fast lenient head/chunk paths, a
-strict chunk/trailer fast path and 4 KiB body-slice fast feed, but the remaining
-gaps are dominated by fixed event-queue materialization/drain cost measured in
-the harness. The full table, Ir table, raw JSON/CSV under `results/` and
-measured root causes are documented in
+llhttp 9.5.0. In the recorded run (shared-host load ~5.5/5.4/5.5) **2/12
+workloads met the ≥2× target**: `big_100_headers` 2.99x and `browser_req`
+2.01x (min-ratio 1.98x); the other ten ranged 0.16x–1.35x (`response_reason`
+1.35x, `post_cl` 1.19x, `post_chunked` 1.09x, `upgrade_ws` 1.06x,
+`pipelined_10` 1.04x, `chunked_decode_4k` 1.03x, `minimal_get` 0.77x,
+`lenient_flags` 0.71x, `body_1m_stream` 0.58x, `error_early` 0.16x), with
+Callgrind Ir ratios 0.16x–2.52x. This round added a fused single-feed strict
+scan/emit path, inline header/line scan helpers, a preallocated 512-event
+buffer and one-copy head growth up to 8 KiB; compared with the previous
+recorded 3×15 run all twelve workloads improved on wall time, though the other
+ten still fall short of the ≥2× target, bounded by the fixed event-queue drain
+cost measured in the harness.
+The full table, Ir table, raw JSON/CSV under `results/` and measured root
+causes are documented in
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); the existing head-only benchmark
 table above is unchanged.
 

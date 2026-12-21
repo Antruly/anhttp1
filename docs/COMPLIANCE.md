@@ -265,12 +265,13 @@ split cuts):
   **0 unexpected differences**;
 - `logic_test.anl`: direct AnLang module streaming test (strict CL body and
   lenient chunked/obs-fold/LF-only path; event_count/event_get/event_buffer).
-- `stream_api.py`: **158 checks PASS** (limits, pause/resume/finish, upgrade/
+- `stream_api.py`: **180 checks PASS** (limits, pause/resume/finish, upgrade/
   CONNECT/WebSocket, reset reuse, error metadata, event_buffer ownership and
-  borrowed spans, plus batch `event_buffer` vs per-event `event_next` event-flow
-  equivalence over strict/lenient/chunked/upgrade/pipelined/error/4 KiB body
-  slices); `capi_c_smoke.c`: **89 checks PASS** including the C11
-  streaming/event_buffer smoke.
+  borrowed spans, mixed-case Host, a 300-byte header head, a 140-header block
+  above the 512-event default capacity, plus batch `event_buffer` vs per-event
+  `event_next` event-flow equivalence over strict/lenient/chunked/upgrade/
+  pipelined/error/4 KiB body slices); `capi_c_smoke.c`: **89 checks PASS**
+  including the C11 streaming/event_buffer smoke.
 
 The single streaming whitelist category is `split_error_span`: on a split
 error feed, llhttp flushes an in-progress token callback depending on where

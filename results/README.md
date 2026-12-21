@@ -9,6 +9,6 @@ recorded in each JSON file.
 - `stream_bench_ir.txt/json/csv`: `IR=1 REPEATS=1 ROUNDS=1` Callgrind Ir
   per message plus the single-sample timing table.
 
-The `anhttp1_ir` value for `big_100_headers` includes first-time event-buffer
-reserve/memset in the one-message measured run (wall-clock values are
-steady-state after warmup).
+The default event buffer now holds 512 events, so the one-message measured
+`big_100_headers` run no longer allocates or zero-fills a grown event buffer
+during the measured parse; wall-clock values remain steady-state after warmup.

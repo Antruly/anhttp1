@@ -217,12 +217,12 @@ Summary:
      validation, pair-multiply (`d*10 + d>>8`) extraction specialised for
      4- and 5-digit values, and fallback to the full OWS/19-digit slow path.
      `parse_headers_tail` still handles the small-message path.
-2. **Value stop mask**: `scan.mask32_value_stop` now uses the two-sided
+3. **Value stop mask**: `scan.mask32_value_stop` now uses the two-sided
    unsigned range `x < 32 || x > 126` (bytes ≥ 128 fall back to the slow
    parser, preserving obs-text semantics), which LLVM lowers to three AVX2
    instructions including the load-add of continuation blocks. `scan_target`
    uses unchecked 32-byte loads inside its bounds-checked loop.
-3. **Inlining and setup**: `parse_headers_block` is `(inline)` so request and
+4. **Inlining and setup**: `parse_headers_block` is `(inline)` so request and
    response parsers avoid struct-return copies and the separate call frame;
    `vec.set_len_u32` is tried before `vec.reserve_u32` so the common
    preallocated-vector path makes one call instead of two; fast-path header
@@ -483,11 +483,11 @@ Why the target was not reached (measured root causes, not adjusted away):
    parser and prefix event reconstruction (`lenient_flags` 0.23x Ir,
    `error_early` 0.17x Ir; `error_early` also pays `method_lookup` on its
    prefix reconstruction).
-4. **Many small feeds.** `body_1m_stream` uses 4096-byte slices (256 feeds):
+5. **Many small feeds.** `body_1m_stream` uses 4096-byte slices (256 feeds):
    each feed has C ABI call overhead, per-feed arena/state reset, one body
    event push and a batch drain/drain-mix; llhttp's `execute` loop simply
    advances over body bytes (`body_1m_stream` 0.33x Ir / 0.29x time).
-5. **C ABI vs direct.** The existing head-only C ABI microbenchmark in
+6. **C ABI vs direct.** The existing head-only C ABI microbenchmark in
    `docs/C_API.md` shows the reusable C ABI parser at 2.65x–5.74x and direct
    AnLang parsing at 5.80x–7.95x vs llhttp. This round did not add a separate
    direct AnLang streaming benchmark entry point; the streaming numbers above
@@ -500,74 +500,61 @@ Why the target was not reached (measured root causes, not adjusted away):
 This round keeps the same message bundle (`tests/bench/stream_messages.bin`),
 the same twelve workloads, iteration counts, feed slicing, event-checksum mix
 and alternating driver protocol as the previous streaming section; only the
-library implementation and one Callgrind symbol-matching fix in
-`tests/bench/bench_stream.py` (`run_anhttp1_stream*` to match the
-compiler-specialized `run_anhttp1_stream.isra.0` symbol) changed. Raw results
-are saved in `results/stream_bench_3x15.{txt,json,csv}` and
+library implementation and tests changed. Raw results are saved in
+`results/stream_bench_3x15.{txt,json,csv}` and
 `results/stream_bench_ir.{txt,json,csv}`.
 
-Changes measured here (all in `src/http1.anl` / `src/capi.anl`, plus direct
-streaming assertions in `tests/logic_test.anl` and batch-vs-poll event-flow
-checks in `tests/stream_api.py`):
+Changes measured here (all in `src/http1.anl`, plus new assertions in
+`tests/stream_api.py`):
 
-1. Zero-copy head views (`bytes.as_string` instead of allocating
-   `bytes.slice_to_string_unchecked`), raw state-pointer access (`st_base` /
-   `sp_get` / `sp_set`) in reset/feed/head/body/chunk paths, and paired
-   zero-field event stores.
-2. Compact fast-head event emission with SIMD colon search, header-name length
-   prefilter (SIMD classification only for candidate framing lengths), fast
-   single-token `Connection` handling, and `process_fast_head` avoiding the
-   `head_res` copy. A partial-head sentinel avoids scalar `parse_head` fallback
-   when more bytes remain in the same feed, and a 512-byte initial head-copy cap
-   avoids copying bodies into the head buffer for feeds ≥4 KiB.
-3. Strict chunked/trailer fast path (`cf_validate` + `cf_try`): validates chunk
-   lines/data CRLF/trailers in arithmetic/pre-scan form, emits direct body and
-   trailer spans and copies only trailer bytes into the arena; falls back to the
-   scalar state machine for partial/invalid/extension cases.
-4. Conservative lenient fast paths: complete request-head fast parser/emitter
-   for the supported lenient subset (obs-fold, space before colon on framing
-   headers, LF-only line endings under the paired optional CR/LF flags,
-   relaxed value bytes fallback), and chunk fast path with extensions, spaces
-   after chunk size, LF-only chunk lines with llhttp's paired-CR/LF semantics,
-   and generic trailer handoff.
-5. 4 KiB body-slice fast feed (`http1_feed_consumed` early body_cl path) with
-   direct single-event emission and merged consumed write; split event-buffer
-   fast/slow resolver (fast path no longer inlines the resolver loop) and
-   immediate resolution of head-arena (`tag 1`) spans at `ev_push` time.
-6. Fixed a `http1_event_buffer_slow` cursor-advance bug found by the new
-   batch-vs-poll event-flow tests (cursor was only advanced on the direct fast
-   path).
+1. Fused single-feed strict fast path: scans the start line, request target,
+   header block and framing headers in one pass and writes events directly into
+   the borrowed event array; falls back to the general state machine without
+   committing state for partial, lenient, limit-constrained, error or unusual
+   messages. Fixed the request-line target failure flag check.
+2. Inlined the strict line/head/tail scan helpers and complete-message helpers
+   to remove struct-return traffic, increased the default event buffer to 512
+   events (24 KiB) so large header blocks do not grow and zero a fresh buffer,
+   and replaced the Host case-insensitive byte loop with one inline word load.
+3. Trimmed head-scan overhead: when a partial head fits in 8 KiB the rest of
+   the feed is copied in one append instead of repeated doubling, special
+   header classification is guarded by the first byte, nibble tables are
+   hoisted from the header loop, and the tail scanner is called out of line to
+   reduce register pressure for large header blocks.
+4. Retained the previous streaming round's changes: zero-copy head views and
+   raw state access, compact fast-head emission, strict/lenient chunked and
+   trailer fast paths, 4 KiB body-slice fast feed, direct event-buffer fast
+   path and the `http1_event_buffer_slow` cursor fix.
 
 ### Final 3 x 15 run
 
 `REPEATS=3 ROUNDS=15 python3 tests/bench/bench_stream.py`, `taskset -c 0`,
-45 samples per tool/message, shared-host load average **8.17 / 7.64 / 7.49**.
+45 samples per tool/message, shared-host load average **5.51 / 5.40 / 5.53**.
 
 | Message | Bytes | anhttp1 stream ns (median / min) | llhttp stream ns (median / min) | Speedup median (min) | Target >=2x |
 | --- | ---: | ---: | ---: | ---: | --- |
-| minimal_get | 37 | 190.0 / 139.4 | 132.1 / 94.5 | 0.70x (0.68x) | FAIL |
-| browser_req | 1245 | 614.7 / 453.2 | 1243.9 / 856.1 | **2.02x** (1.89x) | **pass** |
-| big_100_headers | 7572 | 2840.4 / 2073.0 | 7669.7 / 5535.8 | **2.70x** (2.67x) | **pass** |
-| post_cl | 1205 | 374.6 / 260.0 | 357.5 / 257.4 | 0.95x (0.99x) | FAIL |
-| post_chunked | 4404 | 781.7 / 546.0 | 723.4 / 522.7 | 0.93x (0.96x) | FAIL |
-| chunked_decode_4k | 4302 | 670.8 / 461.5 | 594.1 / 423.6 | 0.89x (0.92x) | FAIL |
-| response_reason | 35007 | 479.7 / 343.3 | 640.3 / 448.5 | 1.34x (1.31x) | FAIL |
-| pipelined_10 | 600 | 1705.3 / 1259.8 | 1459.6 / 1063.5 | 0.86x (0.84x) | FAIL |
-| upgrade_ws | 162 | 323.8 / 232.4 | 296.6 / 215.1 | 0.92x (0.93x) | FAIL |
-| body_1m_stream | 1048691 | 4601.3 / 2888.9 | 2672.5 / 1940.6 | 0.58x (0.67x) | FAIL |
-| lenient_flags | 96 | 412.9 / 299.2 | 281.2 / 207.5 | 0.68x (0.69x) | FAIL |
-| error_early | 33 | 415.0 / 296.7 | 87.1 / 60.7 | 0.21x (0.20x) | FAIL |
+| minimal_get | 37 | 123.8 / 115.6 | 95.6 / 84.1 | 0.77x (0.73x) | FAIL |
+| browser_req | 1245 | 426.9 / 403.4 | 857.5 / 798.2 | **2.01x** (1.98x) | **pass** |
+| big_100_headers | 7572 | 1852.6 / 1739.0 | 5540.7 / 5177.0 | **2.99x** (2.98x) | **pass** |
+| post_cl | 1205 | 221.5 / 205.5 | 262.6 / 233.1 | 1.19x (1.13x) | FAIL |
+| post_chunked | 4404 | 490.5 / 460.7 | 532.3 / 498.6 | 1.09x (1.08x) | FAIL |
+| chunked_decode_4k | 4302 | 411.5 / 385.8 | 424.1 / 401.9 | 1.03x (1.04x) | FAIL |
+| response_reason | 35007 | 331.9 / 312.1 | 447.8 / 410.5 | 1.35x (1.32x) | FAIL |
+| pipelined_10 | 600 | 1013.3 / 961.2 | 1051.9 / 967.6 | 1.04x (1.01x) | FAIL |
+| upgrade_ws | 162 | 197.5 / 187.3 | 209.0 / 196.8 | 1.06x (1.05x) | FAIL |
+| body_1m_stream | 1048691 | 3424.8 / 3203.2 | 1990.2 / 1850.9 | 0.58x (0.58x) | FAIL |
+| lenient_flags | 96 | 284.0 / 270.3 | 201.7 / 184.5 | 0.71x (0.68x) | FAIL |
+| error_early | 33 | 364.7 / 341.8 | 59.5 / 53.1 | 0.16x (0.16x) | FAIL |
 
-**Result: 2/12 workloads met the ≥2x target on median (`big_100_headers`,
-`browser_req`); `browser_req` min-ratio is 1.89x.** Relative to the previous
-recorded streaming run, the per-operation Ir counts dropped from 2,185 to 1,951
-(minimal), 8,883 to 6,390 (browser), 56,060 to 44,638 (big_100; the one-message
-Ir sample includes first-time event-buffer growth/memset, while wall time is
-steady-state), 5,062 to 3,783 (post_cl), 18,870 to 8,143 (post_chunked), 16,975
-to 6,981 (chunked_decode_4k), 8,928 to 5,065 (response_reason), 20,468 to 18,996
-(pipelined), 4,346 to 3,136 (upgrade), 96,402 to 54,476 (body_1m), 10,773 to
-4,370 (lenient), and 4,337 to 4,103 (error_early). This is an observed
-improvement, not a claim of overall parity or 2x coverage.
+**Result: 2/12 workloads met the ≥2x target on median (`big_100_headers`
+2.99x, `browser_req` 2.01x; `browser_req` min-ratio 1.98x).** All twelve
+workloads improved on wall time relative to the previous recorded 3×15 run
+(minimal 190.0→123.8, browser 614.7→426.9, big_100 2840.4→1852.6, post_cl
+374.6→221.5, post_chunked 781.7→490.5, chunked_decode_4k 670.8→411.5,
+response_reason 479.7→331.9, pipelined_10 1705.3→1013.3, upgrade_ws
+323.8→197.5, body_1m 4601.3→3424.8, lenient_flags 412.9→284.0, error_early
+415.0→364.7). This is an observed improvement, not a claim of overall parity
+or 2x coverage.
 
 ### Callgrind Ir (1 message per measured run, same methodology)
 
@@ -576,18 +563,28 @@ improvement, not a claim of overall parity or 2x coverage.
 
 | Message | anhttp1 Ir | llhttp Ir | Ir ratio |
 | --- | ---: | ---: | ---: |
-| minimal_get | 1,951 | 1,184 | 0.61x |
-| browser_req | 6,390 | 12,238 | 1.92x |
-| big_100_headers | 44,638 | 67,213 | 1.51x |
-| post_cl | 3,783 | 3,639 | 0.96x |
-| post_chunked | 8,143 | 7,203 | 0.88x |
-| chunked_decode_4k | 6,981 | 5,486 | 0.79x |
-| response_reason | 5,065 | 6,418 | 1.27x |
-| pipelined_10 | 18,996 | 13,961 | 0.73x |
-| upgrade_ws | 3,136 | 2,909 | 0.93x |
-| body_1m_stream | 54,476 | 31,425 | 0.58x |
-| lenient_flags | 4,370 | 2,530 | 0.58x |
-| error_early | 4,103 | 748 | 0.18x |
+| minimal_get | 1,838 | 1,184 | 0.64x |
+| browser_req | 6,258 | 12,238 | 1.96x |
+| big_100_headers | 26,622 | 67,213 | 2.52x |
+| post_cl | 3,331 | 3,639 | 1.09x |
+| post_chunked | 7,227 | 7,203 | 1.00x |
+| chunked_decode_4k | 6,164 | 5,486 | 0.89x |
+| response_reason | 4,995 | 6,418 | 1.28x |
+| pipelined_10 | 15,081 | 13,961 | 0.93x |
+| upgrade_ws | 2,823 | 2,909 | 1.03x |
+| body_1m_stream | 55,463 | 31,425 | 0.57x |
+| lenient_flags | 4,418 | 2,530 | 0.57x |
+| error_early | 4,822 | 748 | 0.16x |
+
+Relative to the previous recorded Ir table: minimal 1,951→1,838, browser
+6,390→6,258, big_100 44,638→26,622 (the 512-event default buffer removes the
+first-use grow/memset and the 8 KiB copy threshold removes repeated head
+copies), post_cl 3,783→3,331, post_chunked 8,143→7,227, chunked_decode_4k
+6,981→6,164, response_reason 5,065→4,995, pipelined_10 18,996→15,081,
+upgrade_ws 3,136→2,823. body_1m 54,476→55,463, lenient_flags 4,370→4,418 and
+error_early 4,103→4,822 moved slightly up in Ir while their wall times
+dropped; error_early still attempts the fused strict path before falling back
+to the scalar error/prefix path.
 
 ### Remaining gaps and hard evidence
 
@@ -596,33 +593,34 @@ benchmark drains every event through `anhttp1_stream_event_buffer` plus a
 per-event mix on the anhttp1 side, while llhttp invokes direct callbacks inside
 its own parse loop. Callgrind attributes the following fixed harness/event
 drain costs (per operation or per feed; independent of further parser
-optimization) from the final Ir runs:
+optimization) from the measured runs:
 
 - `minimal_get`: 15 events -> `drain_events` 490 Ir + `run_anhttp1_stream` 83
   Ir + `event_buffer` ~60 Ir = **~633 Ir**, already above the `llhttp/2`
-  budget of 592 Ir and leaving no room for 15 event records (90 u64 field
-  stores), parsing or ABI calls.
+  budget of 592 Ir and leaving no room for 15 event records, parsing or ABI
+  calls.
 - `error_early`: 10 events -> `drain_events` 342 Ir + run loop 84 Ir = 426 Ir
   against a `llhttp/2` budget of 374 Ir; the harness alone exceeds the Ir
-  budget, and the 9-event prefix emission + error parsing adds ~3.7k Ir.
+  budget.
 - `body_1m_stream` (257 feeds): `drain_events` 19,689 + `event_buffer` 7,224 +
   run loop 5,987 = **32,900 Ir** for the harness/event drain alone, exceeding
   llhttp's entire 31,425 Ir before any feed/parse work; this workload cannot
-  reach 2x under the fixed harness even with a zero-cost parser, and the
-  measured remaining cost is dominated by per-feed C ABI calls, 257 body-event
-  materializations and state updates (~54k Ir total).
+  reach 2x under the fixed harness even with a zero-cost parser.
 - `post_chunked` / `chunked_decode_4k`: drain_events alone is 2,355 / 1,896 Ir
   against llhttp/2 budgets of 3,602 / 2,743 Ir, leaving ~1.2k / ~0.85k Ir for
-  90 / 79 event records (each 48 B), head parsing and chunk/trailer work;
-  direct strict fast-path events are already emitted with vectorized stores
-  and the remaining gap is event materialization plus output event count.
+  90 / 79 event records (each 48 B), head parsing and chunk/trailer work.
 - `pipelined_10`: 10 messages produce ~160 events; `drain_events` is 5,092 Ir
-  plus ~1.1k Ir per-message completion/event bookkeeping, against a budget of
-  6,981 Ir, while the per-message head event records alone need ~1.5k Ir.
-- `browser_req` passed at 2.02x median but only 1.89x on minima; the remaining
-  cost is `parse_request_with_impl` ~1.27k Ir plus per-header direct event
-  records and colon/OWS scans. Host load during this run (8.2) also moved
-  absolute ns together; ratios are the comparison basis.
+  against a budget of 6,981 Ir, before per-message event records and head
+  parsing.
+- `post_cl`: `drain_events` is 1,051 Ir against a budget of 1,819 Ir; after
+  C ABI call overhead (~250 Ir) and 37 event records only a small fraction of
+  the budget remains for parsing.
+- `response_reason`: `drain_events` is 1,612 Ir against a budget of 3,209 Ir;
+  `upgrade_ws`: ~926 Ir against 1,454 Ir; `lenient_flags`: ~921 Ir against
+  1,265 Ir before the C ABI wrappers and general lenient path.
+- `browser_req` passed at 2.01x median but 1.98x on minima; its Ir ratio is
+  1.96x (6,258 vs 12,238) with 77 events and 1,245 bytes of head copy using
+  the toolchain's 16-byte `append_raw` loop.
 
 No callback-registration C ABI was added because the pinned AnLang toolchain
 snapshot exposes no indirect-call primitive usable without an FFI binding
@@ -632,23 +630,28 @@ separate workloads and were not changed.
 
 ## Missing / useful compiler primitives (not modified here)
 
-1. **Signed byte compare / multi-class SIMD**: `simd.slt_u8` (or direct
+1. **Raw feed-buffer view or memcpy bridge**: the toolchain has no raw-string
+   borrow primitive and `bytes.append_raw` expands to a 16-byte loop, while
+   `bytes.new_from_raw` allocates a new handle. A non-allocating raw→bytes
+   view/copy would cut the 1,245-byte `browser_req` and 7,572-byte
+   `big_100_headers` head copies further.
+2. **Signed byte compare / multi-class SIMD**: `simd.slt_u8` (or direct
    `vpcmpeqb`/`vpshufb` multi-class result) would cut the 3-op value range mask
    to 1–2 ops and shorten the load→mask→movemask→tzcnt header latency chain.
-2. **Loop-invariant vector register hint / callee-saved vector**: the two
+3. **Loop-invariant vector register hint / callee-saved vector**: the two
    16-byte nibble lookup tables are currently reloaded per header line from
    constant or stack memory because the loop contains cold calls; keeping them
    in ymm registers across the hot loop would save two loads per header.
-3. **Raw `vec` data pointer or unchecked store-with-ptr**: `vec.set_u32_unchecked`
+4. **Raw `vec` data pointer or unchecked store-with-ptr**: `vec.set_u32_unchecked`
    loads the vector header every header line; a pre-resolved data pointer (or
    `vec.write_u32_ptr`) would remove that load and handle check.
-4. **Unchecked digit-parsing primitive**: an unchecked `str.parse_digits8` or a
+5. **Unchecked digit-parsing primitive**: an unchecked `str.parse_digits8` or a
    byte-pair multiply-accumulate would shorten the `Content-Length` chain; the
    current inline SWAR path is already used for canonical 4/5-digit values.
-5. **64-byte SIMD load/movemask pair** (or an unchecked `str.find_special`
+6. **64-byte SIMD load/movemask pair** (or an unchecked `str.find_special`
    variant over 32-byte lanes) would reduce continuation-window scans for
    long header lines such as `big_100_headers`.
-6. **Batch span write** (`vec.append_u32_4_unchecked` with one data-pointer load)
+7. **Batch span write** (`vec.append_u32_4_unchecked` with one data-pointer load)
    would amortise span-table pointer loads if header lines are known to be
    contiguous; it must still flush partial spans on error paths.
 

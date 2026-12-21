@@ -232,7 +232,7 @@ Upgrade/CONNECT/WebSocket 与限制。旧版仅头部接口保留兼容：一次
 - `tests/stream_diff.py` + `tests/llhttp/llhttp_stream_oracle.c`：完整流式解析器
   事件级对拍 llhttp 9.5.0：**7105 条整包记录完全一致**、**39 条全 lenient 标志
   矩阵一致**、**700 条随机 mask 样本一致**、**528 条切分归一化一致** + 13 条
-  `split_error_span` 白名单，**0 条意外差异**。`tests/stream_api.py`：158 条 C
+  `split_error_span` 白名单，**0 条意外差异**。`tests/stream_api.py`：180 条 C
   ABI 检查 PASS（新增批量 `event_buffer` 与逐事件 `event_next` 在严格/lenient/
   chunked/upgrade/pipelined/error 及 4 KiB body 分片下的事件流一致性）；`tests/capi_c_smoke.c`：89 条检查 PASS。
 
@@ -281,16 +281,17 @@ Upgrade/CONNECT/WebSocket 与限制。旧版仅头部接口保留兼容：一次
 `chunked_decode_4k`、`response_reason`、`pipelined_10`、`upgrade_ws`、
 `body_1m_stream`、`lenient_flags`、`error_early`）与 llhttp 9.5.0 做 3 遍 ×
 15 轮交替测量（每个工具/消息 45 个样本，`taskset -c 0`）。本次记录的运行
-（共享主机 load 约 8.2/7.6/7.5）中 **2/12 个负载达到 ≥2× 目标**：
-`big_100_headers` 2.70x 与 `browser_req` 2.02x（最小值比 1.89x）；其余 10 项
-为 0.21x–1.34x（`response_reason` 1.34x、`post_cl` 0.95x、`post_chunked`
-0.93x、`chunked_decode_4k` 0.89x、`upgrade_ws` 0.92x、`pipelined_10` 0.86x、
-`minimal_get` 0.70x、`lenient_flags` 0.68x、`body_1m_stream` 0.58x、
-`error_early` 0.21x），Callgrind Ir 比值为 0.18x–1.92x。本轮通过直接事件
-span、lenient head/chunk 快路径、严格 chunk/trailer 快路径与 4 KiB body 快
-feed 将 lenient/chunked/body 单次成本降低约 2–3.6×；剩余差距主要来自 harness
-中的事件队列物化与 drain 固定开销。完整表格、Ir 表、`results/` 原始 JSON/CSV
-与根因见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)；上方旧版仅头部基准表保持不变。
+（共享主机 load 约 5.5/5.4/5.5）中 **2/12 个负载达到 ≥2× 目标**：
+`big_100_headers` 2.99x 与 `browser_req` 2.01x（最小值比 1.98x）；其余 10 项
+为 0.16x–1.35x（`response_reason` 1.35x、`post_cl` 1.19x、`post_chunked`
+1.09x、`upgrade_ws` 1.06x、`pipelined_10` 1.04x、`chunked_decode_4k` 1.03x、
+`minimal_get` 0.77x、`lenient_flags` 0.71x、`body_1m_stream` 0.58x、
+`error_early` 0.16x），Callgrind Ir 比值为 0.16x–2.52x。本轮增加单次 feed
+严格消息融合扫描/事件直写、头/行扫描 helper 内联、512 事件预分配缓冲与
+8 KiB 以内头部一次复制；与上一次记录的 3×15 运行相比 12 项耗时全部下降，
+但其余 10 项仍未达到 ≥2× 目标，受限于 harness 事件队列 drain 的固定开销。完整表格、Ir 表、
+`results/` 原始 JSON/CSV 与根因见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)；
+上方旧版仅头部基准表保持不变。
 
 
 ## 文档
