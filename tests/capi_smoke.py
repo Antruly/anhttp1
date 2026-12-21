@@ -337,14 +337,17 @@ def test_vectors(c):
                     assert got["body"] == "%d:%d" % (
                         c.scalar(h, "body_kind"), c.scalar(h, "body_len")), name
                     assert int(got["nh"]) == c.scalar(h, "header_count"), name
-                    assert int(got["m"]) == c.scalar(h, "method_len"), name
-                    assert int(got["t"]) == c.scalar(h, "target_len"), name
-                    assert int(got["r"]) == c.scalar(h, "reason_len"), name
+                    m_len, m_hash = got["m"].split(":")
+                    t_len, t_hash = got["t"].split(":")
+                    r_len, r_hash = got["r"].split(":")
+                    assert int(m_len) == c.scalar(h, "method_len"), name
+                    assert int(t_len) == c.scalar(h, "target_len"), name
+                    assert int(r_len) == c.scalar(h, "reason_len"), name
                     assert int(got["code"]) == c.scalar(h, "http_status"), name
                     assert int(got["minor"]) == c.scalar(h, "minor_version"), name
-                    assert int(got["m"].split(":")[1], 16) == fnv_bytes(c.get_span("method", h)), name
-                    assert int(got["t"].split(":")[1], 16) == fnv_bytes(c.get_span("target", h)), name
-                    assert int(got["r"].split(":")[1], 16) == fnv_bytes(c.get_span("reason", h)), name
+                    assert int(m_hash, 16) == fnv_bytes(c.get_span("method", h)), name
+                    assert int(t_hash, 16) == fnv_bytes(c.get_span("target", h)), name
+                    assert int(r_hash, 16) == fnv_bytes(c.get_span("reason", h)), name
                     assert got["hh"] == "%x" % fnv_headers(c, h), name
                 c.lib.anhttp1_result_free(h)
             cli_checked += 1
@@ -429,9 +432,8 @@ def test_basic_and_buffers(c):
     assert rc == INVALID_ARGUMENT and n == 0
     # invalid parse arguments
     assert c.lib.anhttp1_parse_request(None, 5, 100) == 0
-    assert c.lib.anhttp1_parse_request(None, 0, 100) > 0  # empty -> partial
-    h0 = c.lib.anhttp1_parse_request(None, 0, 100)
-    assert c.status(h0) == STATUS_PARTIAL
+    h0 = c.lib.anhttp1_parse_request(None, 0, 100)  # empty -> partial
+    assert h0 > 0 and c.status(h0) == STATUS_PARTIAL
     c.lib.anhttp1_result_free(h0)
     h0 = c.parse_request(b"")
     assert c.status(h0) == STATUS_PARTIAL and c.err(h0) == 0
@@ -526,6 +528,12 @@ def test_partial_errors_and_headers(c):
     h = c.parse_request(b"GET / HTTP/1.1\r\n\r\n", 0)
     assert c.status(h) == STATUS_ERROR and c.err(h) == 13
     c.lib.anhttp1_result_free(h)
+    rh = c.parse_response(b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n", 0)
+    assert c.status(rh) == STATUS_ERROR and c.err(rh) == 8
+    c.lib.anhttp1_result_free(rh)
+    rh = c.parse_response(b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n", 1)
+    assert c.status(rh) == STATUS_COMPLETE and c.scalar(rh, "header_count") == 1
+    c.lib.anhttp1_result_free(rh)
 
     # Duplicate ordinary headers, uppercase framing names, wire order preserved.
     dup = (b"POST / HTTP/1.1\r\nHost: a\r\nX-Dup: one\r\nx-dup: two\r\n"
@@ -619,6 +627,13 @@ def test_chunked(c):
     assert rc == OK and n == 0 and rest == 0
     rc, out, n, rest = c.chunked_decode(b"0\r\n\r\nTAIL", mode="size")
     assert rc == OK and n == 0 and rest == 4
+    np = ctypes.c_size_t(0)
+    rp = ctypes.c_size_t(0)
+    rc = c.lib.anhttp1_chunked_decode(None, 0, None, 0,
+                                      ctypes.byref(np), ctypes.byref(rp))
+    assert rc == MORE and np.value == 0 and rp.value == 0
+    assert c.lib.anhttp1_chunked_decode(None, 1, None, 0,
+                                        ctypes.byref(np), ctypes.byref(rp)) == INVALID_ARGUMENT
     rc, out, n, rest = c.chunked_decode(b"5\r\nhel")
     assert rc == MORE and out == b"hel" and rest == 0
     rc, out, n, rest = c.chunked_decode(b"5\r\nhel", mode="size")
