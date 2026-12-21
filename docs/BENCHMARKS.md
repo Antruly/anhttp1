@@ -495,6 +495,141 @@ Why the target was not reached (measured root causes, not adjusted away):
    per-event polling on the same C ABI. A direct streaming benchmark and
    callback-based C ABI are listed as remaining work/limitations.
 
+## Streaming optimization round (full-message C ABI, 3 x 15 alternating rounds)
+
+This round keeps the same message bundle (`tests/bench/stream_messages.bin`),
+the same twelve workloads, iteration counts, feed slicing, event-checksum mix
+and alternating driver protocol as the previous streaming section; only the
+library implementation and one Callgrind symbol-matching fix in
+`tests/bench/bench_stream.py` (`run_anhttp1_stream*` to match the
+compiler-specialized `run_anhttp1_stream.isra.0` symbol) changed. Raw results
+are saved in `results/stream_bench_3x15.{txt,json,csv}` and
+`results/stream_bench_ir.{txt,json,csv}`.
+
+Changes measured here (all in `src/http1.anl` / `src/capi.anl`, plus direct
+streaming assertions in `tests/logic_test.anl` and batch-vs-poll event-flow
+checks in `tests/stream_api.py`):
+
+1. Zero-copy head views (`bytes.as_string` instead of allocating
+   `bytes.slice_to_string_unchecked`), raw state-pointer access (`st_base` /
+   `sp_get` / `sp_set`) in reset/feed/head/body/chunk paths, and paired
+   zero-field event stores.
+2. Compact fast-head event emission with SIMD colon search, header-name length
+   prefilter (SIMD classification only for candidate framing lengths), fast
+   single-token `Connection` handling, and `process_fast_head` avoiding the
+   `head_res` copy. A partial-head sentinel avoids scalar `parse_head` fallback
+   when more bytes remain in the same feed, and a 512-byte initial head-copy cap
+   avoids copying bodies into the head buffer for feeds ≥4 KiB.
+3. Strict chunked/trailer fast path (`cf_validate` + `cf_try`): validates chunk
+   lines/data CRLF/trailers in arithmetic/pre-scan form, emits direct body and
+   trailer spans and copies only trailer bytes into the arena; falls back to the
+   scalar state machine for partial/invalid/extension cases.
+4. Conservative lenient fast paths: complete request-head fast parser/emitter
+   for the supported lenient subset (obs-fold, space before colon on framing
+   headers, LF-only line endings under the paired optional CR/LF flags,
+   relaxed value bytes fallback), and chunk fast path with extensions, spaces
+   after chunk size, LF-only chunk lines with llhttp's paired-CR/LF semantics,
+   and generic trailer handoff.
+5. 4 KiB body-slice fast feed (`http1_feed_consumed` early body_cl path) with
+   direct single-event emission and merged consumed write; split event-buffer
+   fast/slow resolver (fast path no longer inlines the resolver loop) and
+   immediate resolution of head-arena (`tag 1`) spans at `ev_push` time.
+6. Fixed a `http1_event_buffer_slow` cursor-advance bug found by the new
+   batch-vs-poll event-flow tests (cursor was only advanced on the direct fast
+   path).
+
+### Final 3 x 15 run
+
+`REPEATS=3 ROUNDS=15 python3 tests/bench/bench_stream.py`, `taskset -c 0`,
+45 samples per tool/message, shared-host load average **8.17 / 7.64 / 7.49**.
+
+| Message | Bytes | anhttp1 stream ns (median / min) | llhttp stream ns (median / min) | Speedup median (min) | Target >=2x |
+| --- | ---: | ---: | ---: | ---: | --- |
+| minimal_get | 37 | 190.0 / 139.4 | 132.1 / 94.5 | 0.70x (0.68x) | FAIL |
+| browser_req | 1245 | 614.7 / 453.2 | 1243.9 / 856.1 | **2.02x** (1.89x) | **pass** |
+| big_100_headers | 7572 | 2840.4 / 2073.0 | 7669.7 / 5535.8 | **2.70x** (2.67x) | **pass** |
+| post_cl | 1205 | 374.6 / 260.0 | 357.5 / 257.4 | 0.95x (0.99x) | FAIL |
+| post_chunked | 4404 | 781.7 / 546.0 | 723.4 / 522.7 | 0.93x (0.96x) | FAIL |
+| chunked_decode_4k | 4302 | 670.8 / 461.5 | 594.1 / 423.6 | 0.89x (0.92x) | FAIL |
+| response_reason | 35007 | 479.7 / 343.3 | 640.3 / 448.5 | 1.34x (1.31x) | FAIL |
+| pipelined_10 | 600 | 1705.3 / 1259.8 | 1459.6 / 1063.5 | 0.86x (0.84x) | FAIL |
+| upgrade_ws | 162 | 323.8 / 232.4 | 296.6 / 215.1 | 0.92x (0.93x) | FAIL |
+| body_1m_stream | 1048691 | 4601.3 / 2888.9 | 2672.5 / 1940.6 | 0.58x (0.67x) | FAIL |
+| lenient_flags | 96 | 412.9 / 299.2 | 281.2 / 207.5 | 0.68x (0.69x) | FAIL |
+| error_early | 33 | 415.0 / 296.7 | 87.1 / 60.7 | 0.21x (0.20x) | FAIL |
+
+**Result: 2/12 workloads met the ≥2x target on median (`big_100_headers`,
+`browser_req`); `browser_req` min-ratio is 1.89x.** Relative to the previous
+recorded streaming run, the per-operation Ir counts dropped from 2,185 to 1,951
+(minimal), 8,883 to 6,390 (browser), 56,060 to 44,638 (big_100; the one-message
+Ir sample includes first-time event-buffer growth/memset, while wall time is
+steady-state), 5,062 to 3,783 (post_cl), 18,870 to 8,143 (post_chunked), 16,975
+to 6,981 (chunked_decode_4k), 8,928 to 5,065 (response_reason), 20,468 to 18,996
+(pipelined), 4,346 to 3,136 (upgrade), 96,402 to 54,476 (body_1m), 10,773 to
+4,370 (lenient), and 4,337 to 4,103 (error_early). This is an observed
+improvement, not a claim of overall parity or 2x coverage.
+
+### Callgrind Ir (1 message per measured run, same methodology)
+
+`IR=1 REPEATS=1 ROUNDS=1 python3 tests/bench/bench_stream.py`
+(`LD_BIND_NOW=1`, `--collect-atstart=no --toggle-collect=...`):
+
+| Message | anhttp1 Ir | llhttp Ir | Ir ratio |
+| --- | ---: | ---: | ---: |
+| minimal_get | 1,951 | 1,184 | 0.61x |
+| browser_req | 6,390 | 12,238 | 1.92x |
+| big_100_headers | 44,638 | 67,213 | 1.51x |
+| post_cl | 3,783 | 3,639 | 0.96x |
+| post_chunked | 8,143 | 7,203 | 0.88x |
+| chunked_decode_4k | 6,981 | 5,486 | 0.79x |
+| response_reason | 5,065 | 6,418 | 1.27x |
+| pipelined_10 | 18,996 | 13,961 | 0.73x |
+| upgrade_ws | 3,136 | 2,909 | 0.93x |
+| body_1m_stream | 54,476 | 31,425 | 0.58x |
+| lenient_flags | 4,370 | 2,530 | 0.58x |
+| error_early | 4,103 | 748 | 0.18x |
+
+### Remaining gaps and hard evidence
+
+The event-queue poll/batch API is functionally required by the C ABI and the
+benchmark drains every event through `anhttp1_stream_event_buffer` plus a
+per-event mix on the anhttp1 side, while llhttp invokes direct callbacks inside
+its own parse loop. Callgrind attributes the following fixed harness/event
+drain costs (per operation or per feed; independent of further parser
+optimization) from the final Ir runs:
+
+- `minimal_get`: 15 events -> `drain_events` 490 Ir + `run_anhttp1_stream` 83
+  Ir + `event_buffer` ~60 Ir = **~633 Ir**, already above the `llhttp/2`
+  budget of 592 Ir and leaving no room for 15 event records (90 u64 field
+  stores), parsing or ABI calls.
+- `error_early`: 10 events -> `drain_events` 342 Ir + run loop 84 Ir = 426 Ir
+  against a `llhttp/2` budget of 374 Ir; the harness alone exceeds the Ir
+  budget, and the 9-event prefix emission + error parsing adds ~3.7k Ir.
+- `body_1m_stream` (257 feeds): `drain_events` 19,689 + `event_buffer` 7,224 +
+  run loop 5,987 = **32,900 Ir** for the harness/event drain alone, exceeding
+  llhttp's entire 31,425 Ir before any feed/parse work; this workload cannot
+  reach 2x under the fixed harness even with a zero-cost parser, and the
+  measured remaining cost is dominated by per-feed C ABI calls, 257 body-event
+  materializations and state updates (~54k Ir total).
+- `post_chunked` / `chunked_decode_4k`: drain_events alone is 2,355 / 1,896 Ir
+  against llhttp/2 budgets of 3,602 / 2,743 Ir, leaving ~1.2k / ~0.85k Ir for
+  90 / 79 event records (each 48 B), head parsing and chunk/trailer work;
+  direct strict fast-path events are already emitted with vectorized stores
+  and the remaining gap is event materialization plus output event count.
+- `pipelined_10`: 10 messages produce ~160 events; `drain_events` is 5,092 Ir
+  plus ~1.1k Ir per-message completion/event bookkeeping, against a budget of
+  6,981 Ir, while the per-message head event records alone need ~1.5k Ir.
+- `browser_req` passed at 2.02x median but only 1.89x on minima; the remaining
+  cost is `parse_request_with_impl` ~1.27k Ir plus per-header direct event
+  records and colon/OWS scans. Host load during this run (8.2) also moved
+  absolute ns together; ratios are the comparison basis.
+
+No callback-registration C ABI was added because the pinned AnLang toolchain
+snapshot exposes no indirect-call primitive usable without an FFI binding
+environment; the batch borrowed `event_buffer` view is the zero-copy/direct
+event path. The legacy head-only five-column and C ABI microbenchmarks are
+separate workloads and were not changed.
+
 ## Missing / useful compiler primitives (not modified here)
 
 1. **Signed byte compare / multi-class SIMD**: `simd.slt_u8` (or direct

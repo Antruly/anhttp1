@@ -1,0 +1,14 @@
+# Streaming benchmark raw results
+
+Generated from `tests/bench/bench_stream.py` (same protocol and message bundle
+as `docs/BENCHMARKS.md`), pinned with `taskset -c 0`; host load averages are
+recorded in each JSON file.
+
+- `stream_bench_3x15.txt/json/csv`: `REPEATS=3 ROUNDS=15`, 45 samples per
+  tool/message, llhttp 9.5.0 vs anhttp1 streaming C ABI.
+- `stream_bench_ir.txt/json/csv`: `IR=1 REPEATS=1 ROUNDS=1` Callgrind Ir
+  per message plus the single-sample timing table.
+
+The `anhttp1_ir` value for `big_100_headers` includes first-time event-buffer
+reserve/memset in the one-message measured run (wall-clock values are
+steady-state after warmup).

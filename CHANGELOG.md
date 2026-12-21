@@ -23,8 +23,11 @@ Entries are generated from conventional commit subjects.
   `build/llhttp_stream_oracle` and `build/stream_trace`; `tests/stream_diff.py`
   compares event traces against llhttp 9.5.0 (7105 whole-feed exact, 39 flag
   matrix exact, 700 mask sample exact, 528 split normalized exact + 13
-  `split_error_span` whitelisted, 0 unexpected); `tests/stream_api.py` adds 92
-  C ABI checks and `tests/capi_c_smoke.c` 89 checks. Added `make bench-stream`
+  `split_error_span` whitelisted, 0 unexpected); `tests/stream_api.py` now has
+  158 C ABI checks (batch `event_buffer` vs per-event poll equivalence across
+  strict/lenient/chunked/upgrade/pipelined/error and 4 KiB body slices) and
+  `tests/capi_c_smoke.c` 89 checks; `tests/logic_test.anl` adds direct AnLang
+  streaming module feed/event assertions. Added `make bench-stream`
   / `tests/bench/bench_stream.c` + `bench_stream.py` over twelve full-message
   workloads with an optional `NEXT=1` event_next comparison.
 
@@ -67,6 +70,18 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Streaming performance round: zero-copy head views (`bytes.as_string`), raw
+  state-pointer hot paths, compact fast-head event emission (SIMD colon scan,
+  header-name length prefilter, fast single-token Connection handling,
+  `process_fast_head`), partial-head sentinel and 512-byte head-copy cap for
+  large feeds, strict chunked/trailer fast path (`cf_validate`/`cf_try`),
+  conservative lenient request-head and chunk fast paths, 4 KiB body-slice
+  fast feed (`http1_feed_consumed`), split event-buffer fast/slow resolver with
+  direct head-arena span resolution in `ev_push`, and a Callgrind symbol-match
+  fix in `tests/bench/bench_stream.py`. Final 3x15 run (`results/`): 2/12
+  workloads ≥2× (`big_100_headers` 2.70x, `browser_req` 2.02x); remaining ten
+  0.21x–1.34x with event-drain/harness floors documented in
+  `docs/BENCHMARKS.md`; Callgrind Ir 1,951–54,476 vs llhttp 748–67,213.
 - Eighth-round optimization: outlined the canonical Content-Length fast path
   (`cl_fast`) with an XOR-0x30 digit map, exact 4/5-digit span bounds elision
   and non-inlined callee, and added direct framing fast paths for requests
@@ -138,6 +153,13 @@ Entries are generated from conventional commit subjects.
   pristine half in the same buffer and restores a full 4229-byte work copy per
   iteration (same copy size as pico/verilith), and the documentation reports
   the fourth-round 3×15 five-column results.
+
+### Fixed
+
+- `anhttp1_stream_event_buffer` slow (arena-resolving) path now advances the
+  event cursor after resolving queued spans, so repeated batch drains do not
+  return stale events; found and covered by the new batch-vs-poll event-flow
+  tests in `tests/stream_api.py`.
 
 ## [0.1.0] - 2026-12-20
 

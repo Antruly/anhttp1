@@ -778,11 +778,17 @@ SIMD header classifier and are not claimed to meet the ≥2× target.
   are documented above and must be respected.
 - The legacy one-shot/parser API is head-only and exposes no streaming head
   parser state, total-consumed field, or body buffer API. The streaming API
-  covers full messages; its strict SIMD fast path applies only when lenient
-  mask is 0, all limits are 0, extension methods are off and no partial-head
-  events have been emitted; lenient flags, limits, extension methods and
-  rejected heads use the scalar llhttp-compatible path. There is no callback
-  registration API (poll/batch events only).
+  covers full messages; its strict SIMD fast path applies when lenient mask is
+  0, all limits are 0, extension methods are off and no partial-head events
+  have been emitted. A conservative fast path also covers a subset of lenient
+  request heads/chunked bodies (obs-fold, space before colon on framing
+  headers, LF-only chunk lines with both optional CR/LF bits, chunk extensions
+  and spaces after chunk size; other flags/limits/extension methods/rejected
+  heads use the scalar llhttp-compatible path). Head spans are resolved to
+  direct arena pointers at emission and the batch event view has a fast path
+  when no deferred arena tags are pending. There is no C callback-registration
+  API (poll/batch events only; AnLang exposes no indirect-call primitive in the
+  pinned toolchain snapshot).
 - Parse functions return 0 for invalid arguments/allocation failure only;
   parse errors return a result handle with `status == ERROR`.
 - Arbitrary/reused handles are not validated; calling with a corrupted or
@@ -792,10 +798,11 @@ SIMD header classifier and are not claimed to meet the ≥2× target.
 - The legacy one-shot API remains allocation-bound for small messages and does
   not meet the ≥2× llhttp target by itself; the reusable parser context is the
   optimized head-only C ABI path. In the full-message streaming benchmark
-  (`docs/BENCHMARKS.md`) 0/12 workloads met the ≥2× target in the recorded
-  3×15 run (closest `big_100_headers` 1.75x, `browser_req` 1.11x; measured
-  root causes are documented there). The portable `CPU=baseline` library build
-  is not covered by the native benchmark numbers.
+  (`docs/BENCHMARKS.md`, raw data in `results/`) **2/12** workloads met the
+  ≥2× target in the recorded 3×15 run (`big_100_headers` 2.70x, `browser_req`
+  2.02x; the remaining ten are 0.21x–1.34x, with structural event-queue drain
+  floors documented there). The portable `CPU=baseline` library build is not
+  covered by the native benchmark numbers.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is
   documented but not covered by the test suite. The ctypes and C smoke tests
   run single-threaded.

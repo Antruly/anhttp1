@@ -1,0 +1,175 @@
+{
+  "host_load": [
+    8.1748046875,
+    7.64306640625,
+    7.49072265625
+  ],
+  "pinned_core": 0,
+  "repeats": 3,
+  "rounds": 15,
+  "rows": [
+    {
+      "anhttp1_med": 189.99923,
+      "anhttp1_min": 139.42147,
+      "bytes": 37,
+      "idx": 0,
+      "llhttp_med": 132.07951,
+      "llhttp_min": 94.47945,
+      "name": "minimal_get",
+      "pass": false,
+      "speedup_med": 0.6951581330092759,
+      "speedup_min": 0.6776535206521636
+    },
+    {
+      "anhttp1_med": 614.6985666666667,
+      "anhttp1_min": 453.22336666666666,
+      "bytes": 1245,
+      "idx": 1,
+      "llhttp_med": 1243.8526,
+      "llhttp_min": 856.1472333333334,
+      "name": "browser_req",
+      "pass": true,
+      "speedup_med": 2.023516350046258,
+      "speedup_min": 1.8890182993654123
+    },
+    {
+      "anhttp1_med": 2840.4051,
+      "anhttp1_min": 2072.9649666666664,
+      "bytes": 7572,
+      "idx": 2,
+      "llhttp_med": 7669.7164,
+      "llhttp_min": 5535.821,
+      "name": "big_100_headers",
+      "pass": true,
+      "speedup_med": 2.700219204647957,
+      "speedup_min": 2.6704845904374426
+    },
+    {
+      "anhttp1_med": 374.6098666666667,
+      "anhttp1_min": 259.9765,
+      "bytes": 1205,
+      "idx": 3,
+      "llhttp_med": 357.5131666666667,
+      "llhttp_min": 257.3883666666667,
+      "name": "post_cl",
+      "pass": false,
+      "speedup_med": 0.9543613195452406,
+      "speedup_min": 0.9900447412234056
+    },
+    {
+      "anhttp1_med": 781.6981666666667,
+      "anhttp1_min": 545.9508666666667,
+      "bytes": 4404,
+      "idx": 4,
+      "llhttp_med": 723.4177,
+      "llhttp_min": 522.7442666666667,
+      "name": "post_chunked",
+      "pass": false,
+      "speedup_med": 0.9254437720953249,
+      "speedup_min": 0.9574932445080834
+    },
+    {
+      "anhttp1_med": 670.8089666666667,
+      "anhttp1_min": 461.53186666666664,
+      "bytes": 4302,
+      "idx": 5,
+      "llhttp_med": 594.0596,
+      "llhttp_min": 423.5867,
+      "name": "chunked_decode_4k",
+      "pass": false,
+      "speedup_med": 0.8855868503844786,
+      "speedup_min": 0.9177842974511836
+    },
+    {
+      "anhttp1_med": 479.652,
+      "anhttp1_min": 343.2744,
+      "bytes": 35007,
+      "idx": 6,
+      "llhttp_med": 640.3456,
+      "llhttp_min": 448.5408,
+      "name": "response_reason",
+      "pass": false,
+      "speedup_med": 1.3350212237205308,
+      "speedup_min": 1.3066538023225733
+    },
+    {
+      "anhttp1_med": 1705.2964666666667,
+      "anhttp1_min": 1259.8143333333333,
+      "bytes": 600,
+      "idx": 7,
+      "llhttp_med": 1459.6068333333333,
+      "llhttp_min": 1063.4612,
+      "name": "pipelined_10",
+      "pass": false,
+      "speedup_med": 0.8559255600795435,
+      "speedup_min": 0.8441412134010223
+    },
+    {
+      "anhttp1_med": 323.7749,
+      "anhttp1_min": 232.38633333333334,
+      "bytes": 162,
+      "idx": 8,
+      "llhttp_med": 296.60786666666667,
+      "llhttp_min": 215.05796666666666,
+      "name": "upgrade_ws",
+      "pass": false,
+      "speedup_med": 0.9160928369267249,
+      "speedup_min": 0.9254329356717764
+    },
+    {
+      "anhttp1_med": 4601.333333333333,
+      "anhttp1_min": 2888.9166666666665,
+      "bytes": 1048691,
+      "idx": 9,
+      "llhttp_med": 2672.5,
+      "llhttp_min": 1940.5833333333333,
+      "name": "body_1m_stream",
+      "pass": false,
+      "speedup_med": 0.580809910170965,
+      "speedup_min": 0.6717339256353304
+    },
+    {
+      "anhttp1_med": 412.85962,
+      "anhttp1_min": 299.20416,
+      "bytes": 96,
+      "idx": 10,
+      "llhttp_med": 281.24661,
+      "llhttp_min": 207.51009,
+      "name": "lenient_flags",
+      "pass": false,
+      "speedup_med": 0.6812160753333057,
+      "speedup_min": 0.6935401232389282
+    },
+    {
+      "anhttp1_med": 415.04843,
+      "anhttp1_min": 296.71729,
+      "bytes": 33,
+      "idx": 11,
+      "llhttp_med": 87.10432,
+      "llhttp_min": 60.73821,
+      "name": "error_early",
+      "pass": false,
+      "speedup_med": 0.20986543666723423,
+      "speedup_min": 0.20470060912190188
+    }
+  ],
+  "samples_per_tool_message": 45
+}
+
+Runs: 3 x 15 alternating rounds = 45 samples per tool/message (ns/op median / min)
+| message | bytes | anhttp1 stream ns | llhttp stream ns | speedup (llhttp/anhttp1) | pass >=2x |
+| --- | ---: | ---: | ---: | ---: | --- |
+| minimal_get | 37 | 190.0 / 139.4 | 132.1 / 94.5 | 0.70x (min 0.68x) | FAIL |
+| browser_req | 1245 | 614.7 / 453.2 | 1243.9 / 856.1 | 2.02x (min 1.89x) | pass |
+| big_100_headers | 7572 | 2840.4 / 2073.0 | 7669.7 / 5535.8 | 2.70x (min 2.67x) | pass |
+| post_cl | 1205 | 374.6 / 260.0 | 357.5 / 257.4 | 0.95x (min 0.99x) | FAIL |
+| post_chunked | 4404 | 781.7 / 546.0 | 723.4 / 522.7 | 0.93x (min 0.96x) | FAIL |
+| chunked_decode_4k | 4302 | 670.8 / 461.5 | 594.1 / 423.6 | 0.89x (min 0.92x) | FAIL |
+| response_reason | 35007 | 479.7 / 343.3 | 640.3 / 448.5 | 1.34x (min 1.31x) | FAIL |
+| pipelined_10 | 600 | 1705.3 / 1259.8 | 1459.6 / 1063.5 | 0.86x (min 0.84x) | FAIL |
+| upgrade_ws | 162 | 323.8 / 232.4 | 296.6 / 215.1 | 0.92x (min 0.93x) | FAIL |
+| body_1m_stream | 1048691 | 4601.3 / 2888.9 | 2672.5 / 1940.6 | 0.58x (min 0.67x) | FAIL |
+| lenient_flags | 96 | 412.9 / 299.2 | 281.2 / 207.5 | 0.68x (min 0.69x) | FAIL |
+| error_early | 33 | 415.0 / 296.7 | 87.1 / 60.7 | 0.21x (min 0.20x) | FAIL |
+
+Summary: 2/12 entries >= 2x on median (target: all entries).

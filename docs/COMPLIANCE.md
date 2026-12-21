@@ -263,9 +263,13 @@ split cuts):
 - random lenient mask sample: **700 records exact** (mask bits 0..2047);
 - split-feed: **528 normalized exact**, **13 whitelisted `split_error_span`**,
   **0 unexpected differences**;
-- `stream_api.py`: **92 checks PASS** (limits, pause/resume/finish, upgrade/
+- `logic_test.anl`: direct AnLang module streaming test (strict CL body and
+  lenient chunked/obs-fold/LF-only path; event_count/event_get/event_buffer).
+- `stream_api.py`: **158 checks PASS** (limits, pause/resume/finish, upgrade/
   CONNECT/WebSocket, reset reuse, error metadata, event_buffer ownership and
-  borrowed spans); `capi_c_smoke.c`: **89 checks PASS** including the C11
+  borrowed spans, plus batch `event_buffer` vs per-event `event_next` event-flow
+  equivalence over strict/lenient/chunked/upgrade/pipelined/error/4 KiB body
+  slices); `capi_c_smoke.c`: **89 checks PASS** including the C11
   streaming/event_buffer smoke.
 
 The single streaming whitelist category is `split_error_span`: on a split

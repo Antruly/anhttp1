@@ -247,7 +247,7 @@ cross-check baseline is **llhttp 9.5.0 strict mode**.
 
 - `tests/vectors.py` — 117 hand-written required vectors.
 - `tests/logic_test.anl` — AnLang unit assertions (API, framing, chunked,
-  SHA-256).
+  SHA-256, direct streaming module feed/event flow).
 - `tests/diff_test.py` — 7117 records vs verilith-http; 287 classified
   authority-aligned differences, 0 unexpected.
 - `tests/split_test.py` — 1233 header stream split cases, 2206 `last_len`
@@ -259,8 +259,10 @@ cross-check baseline is **llhttp 9.5.0 strict mode**.
   streaming parser event-level diff vs llhttp 9.5.0: **7105 whole-feed
   records exact**, **39-record lenient-flag matrix exact**, **700 random-mask
   records exact**, **528 split-feed normalized exact** + 13 whitelisted
-  `split_error_span`, **0 unexpected**. `tests/stream_api.py`: 92 C ABI
-  checks PASS; `tests/capi_c_smoke.c`: 89 checks PASS.
+  `split_error_span`, **0 unexpected**. `tests/stream_api.py`: 158 C ABI
+  checks PASS (including batch `event_buffer` vs per-event `event_next` event-flow
+  equivalence across strict/lenient/chunked/upgrade/pipelined/error and 4 KiB
+  body slices); `tests/capi_c_smoke.c`: 89 checks PASS.
 
 The 11 documented llhttp-vs-RFC whitelist categories are explained with counts
 and RFC citations in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md):
@@ -308,13 +310,18 @@ workloads (`minimal_get`, `browser_req`, `big_100_headers`, `post_cl`,
 `post_chunked`, `chunked_decode_4k`, `response_reason`, `pipelined_10`,
 `upgrade_ws`, `body_1m_stream`, `lenient_flags`, `error_early`) with 3 passes ×
 15 alternating rounds (45 samples per tool/message, `taskset -c 0`) against
-llhttp 9.5.0. In the recorded run (shared-host load ~10) **0/12 workloads met
-the ≥2× target**: `big_100_headers` 1.75x and `browser_req` 1.11x were closest;
-body/chunked/lenient/error workloads ranged 0.16x–0.78x, with Callgrind Ir
-ratios 0.17x–1.38x. The full table, `NEXT=1` batch-vs-`event_next` comparison
-and measured root causes (event queue materialization vs direct callbacks,
-scalar chunk/trailer state machine, slow path for lenient/error, per-feed
-overhead for 4 KiB slices) are documented in
+llhttp 9.5.0. In the recorded run (shared-host load ~8.2/7.6/7.5) **2/12
+workloads met the ≥2× target**: `big_100_headers` 2.70x and `browser_req`
+2.02x (min-ratio 1.89x); the other ten ranged 0.21x–1.34x (`response_reason`
+1.34x, `post_cl` 0.95x, `post_chunked` 0.93x, `chunked_decode_4k` 0.89x,
+`upgrade_ws` 0.92x, `pipelined_10` 0.86x, `minimal_get` 0.70x, `lenient_flags`
+0.68x, `body_1m_stream` 0.58x, `error_early` 0.21x), with Callgrind Ir ratios
+0.18x–1.92x. This round cut per-workload cost by 2–3.6× on lenient, chunked and
+body streaming via direct event spans, fast lenient head/chunk paths, a
+strict chunk/trailer fast path and 4 KiB body-slice fast feed, but the remaining
+gaps are dominated by fixed event-queue materialization/drain cost measured in
+the harness. The full table, Ir table, raw JSON/CSV under `results/` and
+measured root causes are documented in
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); the existing head-only benchmark
 table above is unchanged.
 
