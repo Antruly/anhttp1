@@ -21,8 +21,8 @@ BUNDLE = os.environ.get("STREAM_BUNDLE",
 TOOLS = ("anhttp1_stream", "llhttp_stream")
 NEXT_TOOL = "anhttp1_stream_next"
 TOGGLE = {
-    "anhttp1_stream": "run_anhttp1_stream",
-    "anhttp1_stream_next": "run_anhttp1_stream",
+    "anhttp1_stream": "run_anhttp1_stream*",
+    "anhttp1_stream_next": "run_anhttp1_stream*",
     "llhttp_stream": "run_llhttp_stream",
 }
 NAMES = [
