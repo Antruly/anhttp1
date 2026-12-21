@@ -200,7 +200,7 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 ### C ABI 共享库
 
 `make lib` 使用 `anlangc build --shared` 构建 `build/libanhttp1.so`；
-`src/capi.anl`（`(module anhttp1.capi)`）导出 27 个 `anhttp1_` 符号：
+`src/capi.anl`（`(module anhttp1.capi)`）导出 28 个 `anhttp1_` 符号：
 `anhttp1_parse_request` / `anhttp1_parse_response` 返回不透明 result 句柄，
 提供 method/target/reason 与 header span 的标量/调用方缓冲访问器（两段式
 size query、可选 NUL）、解析错误文本、一次性 `anhttp1_chunked_decode`，以及

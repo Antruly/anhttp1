@@ -218,7 +218,7 @@ Two supported approaches:
 ### C ABI shared library
 
 `make lib` builds `build/libanhttp1.so` with `anlangc build --shared`. The
-wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 27 `anhttp1_`
+wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 28 `anhttp1_`
 symbols: opaque result handles from `anhttp1_parse_request` /
 `anhttp1_parse_response`, scalar and caller-buffer accessors for method,
 target, reason and header spans (two-phase size query, optional NUL), parse

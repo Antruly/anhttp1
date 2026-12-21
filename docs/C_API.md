@@ -37,7 +37,7 @@ cc -std=c11 -Iinclude app.c -Lbuild -lanhttp1 -Wl,-rpath,'$ORIGIN' -o app
 ```
 
 From Python use `ctypes.CDLL("build/libanhttp1.so")`; from C++ include
-`anhttp1.h` (it has `extern "C"` guards). All 27 exported symbols have the
+`anhttp1.h` (it has `extern "C"` guards). All 28 exported symbols have the
 `anhttp1_` prefix:
 
 ```text

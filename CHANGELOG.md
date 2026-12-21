@@ -10,7 +10,7 @@ Entries are generated from conventional commit subjects.
 ### Added
 
 - C ABI shared library (`make lib` -> `build/libanhttp1.so`;
-  `include/anhttp1.h`, `src/capi.anl`) exporting 27 `anhttp1_` symbols:
+  `include/anhttp1.h`, `src/capi.anl`) exporting 28 `anhttp1_` symbols:
   opaque `anhttp1_parse_request` / `anhttp1_parse_response` result handles with
   scalar and caller-buffer method/target/reason/header accessors (two-phase
   size query, optional NUL), parse error names, one-shot
