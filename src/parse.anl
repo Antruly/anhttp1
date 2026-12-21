@@ -1153,152 +1153,96 @@
         (field fl fl)
         (field clv cl_val))))
 
-  (fn fast_headers_run
-    (inline)
-    (params
-      (buf string)
-      (p0 u64)
-      (n u64)
-      (max_headers u64)
-      (hdrs i64)
-      (cnt0 u64)
-      (tbl_lo u8x32)
-      (tbl_hi u8x32))
-    (ret step_out)
-    (effects alloc)
-    (let limit (sub n (const u64 33)))
-    (let p p0)
-    (let cnt cnt0)
-    (while (const bool true)
-      (do
-        (if
-          (gt p limit)
-          (do
-            (return
-              (make step_out
-                (field mode (const u64 2))
-                (field pos p)
-                (field cnt cnt)
-                (field hno (const u64 0))
-                (field hnl (const u64 0))
-                (field nextp (const u64 0)))))
-          (do))
-        (if
-          (eq cnt max_headers)
-          (do
-            (return
-              (make step_out
-                (field mode (const u64 4))
-                (field pos p)
-                (field cnt cnt)
-                (field hno (const u64 0))
-                (field hnl (const u64 0))
-                (field nextp (const u64 0)))))
-          (do))
-        (let x (simd.load_str32_unchecked buf p))
-        (let sm (call mask32_value_stop x))
-        (let endp (const u64 0))
-        (if
-          (ne sm (const u32 0))
-          (do
-            (let ab0
-              (add p (cast wrap u64 (bit.ctz_u32 sm))))
-            (if
-              (eq (str.load_u16_le_unchecked buf ab0) (const u32 2573))
-              (do (set endp ab0))
-              (do
-                (return
-                  (make step_out
-                    (field mode (const u64 1))
-                    (field pos p)
-                    (field cnt cnt)
-                    (field hno (const u64 0))
-                    (field hnl (const u64 0))
-                    (field nextp (const u64 0)))))))
-          (do
-            (let ab (call scan_header_cont buf p n))
-            (if
-              (and
-                (lt ab n)
-                (eq (str.load_u16_le_unchecked buf ab) (const u32 2573)))
-              (do (set endp ab))
-              (do
-                (return
-                  (make step_out
-                    (field mode (const u64 1))
-                    (field pos p)
-                    (field cnt cnt)
-                    (field hno (const u64 0))
-                    (field hnl (const u64 0))
-                    (field nextp (const u64 0))))))))
-        (if
-          (eq endp p)
-          (do
-            (return
-              (make step_out
-                (field mode (const u64 3))
-                (field pos p)
-                (field cnt cnt)
-                (field hno (const u64 0))
-                (field hnl (const u64 0))
-                (field nextp (add endp (const u64 2))))))
-          (do
-            (let bad (call mask32_non_tchar x tbl_lo tbl_hi))
-            (let crel (cast wrap u64 (bit.ctz_u32 bad)))
-            (if
-              (ne crel (const u64 0))
-              (do
-                (if
-                  (eq
-                    (cast wrap u32 (str.byte_at_unchecked buf (add p crel)))
-                    (const u32 58))
-                  (do
-                    (if
-                      (ne
-                        (band
-                          (shl (const u64 1) (band crel (const u64 63)))
-                          (const u64 147472))
-                        (const u64 0))
-                      (do
-                        (return
-                          (make step_out
-                            (field mode (const u64 5))
-                            (field pos p)
-                            (field cnt cnt)
-                            (field hno p)
-                            (field hnl crel)
-                            (field nextp (add endp (const u64 2))))))
-                      (do
-                        (let app_ok (vec.set_u32_unchecked hdrs cnt (cast wrap u32 p)))
-                        (drop app_ok)
-                        (set p (add endp (const u64 2)))
-                        (set cnt (add cnt (const u64 1))))))
-                  (do
-                    (return
-                      (make step_out
-                        (field mode (const u64 1))
-                        (field pos p)
-                        (field cnt cnt)
-                        (field hno (const u64 0))
-                        (field hnl (const u64 0))
-                        (field nextp (const u64 0)))))))
-              (do
-                (return
-                  (make step_out
-                    (field mode (const u64 1))
-                    (field pos p)
-                    (field cnt cnt)
-                    (field hno (const u64 0))
-                    (field hnl (const u64 0))
-                    (field nextp (const u64 0))))))))))
-    (return
-      (make step_out
-        (field mode (const u64 0))
-        (field pos p)
-        (field cnt cnt)
-        (field hno (const u64 0))
-        (field hnl (const u64 0))
-        (field nextp (const u64 0)))))
+( fn fast_headers_run (inline)
+    ( params (buf string) (p0 u64) (n u64) (max_headers u64) (hdrs i64) (cnt0 u64)
+     (tbl_lo u8x32) (tbl_hi u8x32))
+(ret step_out) (effects alloc) (let limit (sub n (const u64 33))) (let p p0)
+   (let cnt cnt0)
+    ( while (const bool true)
+      ( do
+        ( if (gt p limit)
+          ( do
+            ( return
+              ( make step_out (field mode (const u64 2)) (field pos p) (field cnt cnt)
+               (field hno (const u64 0)) (field hnl (const u64 0))
+               (field nextp (const u64 0)))))
+(do))
+
+        ( if (eq cnt max_headers)
+          ( do
+            ( return
+              ( make step_out (field mode (const u64 4)) (field pos p) (field cnt cnt)
+               (field hno (const u64 0)) (field hnl (const u64 0))
+               (field nextp (const u64 0)))))
+(do))
+(let x (simd.load_str32_unchecked buf p)) (let sm (call mask32_value_stop x))
+       (let endp (const u64 0))
+        ( if (ne sm (const u32 0))
+          ( do (let k0 (cast wrap u64 (bit.ctz_u32 sm)))
+            ( if (eq k0 (const u64 0))
+              ( do
+                ( return
+                  ( make step_out (field mode (const u64 1)) (field pos p) (field cnt cnt)
+                   (field hno (const u64 0)) (field hnl (const u64 0))
+                   (field nextp (const u64 0)))))
+(do))
+(let ab0 (add p k0))
+            ( if (eq (str.load_u16_le_unchecked buf ab0) (const u32 2573))
+             (do (set endp ab0))
+              ( do
+                ( return
+                  ( make step_out (field mode (const u64 1)) (field pos p) (field cnt cnt)
+                   (field hno (const u64 0)) (field hnl (const u64 0))
+                   (field nextp (const u64 0)))))))
+
+          ( do (let ab (call scan_header_cont buf p n))
+            ( if
+              ( and (lt ab n) (eq (str.load_u16_le_unchecked buf ab) (const u32 2573)))
+(do (set endp ab))
+              ( do
+                ( return
+                  ( make step_out (field mode (const u64 1)) (field pos p) (field cnt cnt)
+                   (field hno (const u64 0)) (field hnl (const u64 0))
+                   (field nextp (const u64 0))))))))
+(let bad (call mask32_non_tchar x tbl_lo tbl_hi))
+       (let crel (cast wrap u64 (bit.ctz_u32 bad)))
+        ( if (ne crel (const u64 0))
+          ( do
+            ( if
+              ( eq (cast wrap u32 (str.byte_at_unchecked buf (add p crel))) (const u32 58))
+
+              ( do
+                ( if
+                  ( ne
+                    ( band (shl (const u64 1) (band crel (const u64 63))) (const u64 147472))
+(const u64 0))
+
+                  ( do
+                    ( return
+                      ( make step_out (field mode (const u64 5)) (field pos p) (field cnt cnt)
+                       (field hno p) (field hnl crel)
+                       (field nextp (add endp (const u64 2))))))
+
+                  ( do (let app_ok (vec.set_u32_unchecked hdrs cnt (cast wrap u32 p)))
+                   (drop app_ok) (set p (add endp (const u64 2)))
+                   (set cnt (add cnt (const u64 1))))))
+
+              ( do
+                ( return
+                  ( make step_out (field mode (const u64 1)) (field pos p) (field cnt cnt)
+                   (field hno (const u64 0)) (field hnl (const u64 0))
+                   (field nextp (const u64 0)))))))
+
+          ( do
+            ( return
+              ( make step_out (field mode (const u64 1)) (field pos p) (field cnt cnt)
+               (field hno (const u64 0)) (field hnl (const u64 0))
+               (field nextp (const u64 0))))))))
+
+    ( return
+      ( make step_out (field mode (const u64 0)) (field pos p) (field cnt cnt)
+       (field hno (const u64 0)) (field hnl (const u64 0))
+       (field nextp (const u64 0)))))
 
   (fn parse_headers_block
     (inline)
@@ -1415,6 +1359,16 @@
         (if
           (eq km (const u64 1))
           (do
+            (if
+              (eq (str.byte_at_unchecked buf p) (const u32 13))
+              (do
+                (if
+                  (eq (str.byte_at_unchecked buf (add p (const u64 1))) (const u32 10))
+                  (do
+                    (return
+                      (call finish_hb_len hdrs (const i64 1) (add p (const u64 2)) cnt (const i64 0) fl cl_val)))
+                  (do)))
+              (do))
             (let oh (call slow_header_line buf p))
             (let hk (get oh kind))
             (if
@@ -2170,21 +2124,37 @@
                                 (let fvpos (add ftend (const u64 1)))
                                 (if (le (add fvpos (const u64 10)) n)
                                   (do
-                                    (let wv (str.load_u64_le_unchecked buf (add fvpos (const u64 2))))
-                                    (let vdiff (sub wv (const u64 724288090028331092)))
-                                    (let vq (shr vdiff (const u64 40)))
-                                    (if (and
-                                          (eq (str.load_u16_le_unchecked buf fvpos) (const u32 21576))
-                                          (and (le vq (const u64 9))
-                                               (eq (shl vq (const u64 40)) vdiff)))
+                                    (let v11
+                                      (and
+                                        (eq (str.load_u64_le_unchecked buf fvpos)
+                                            (const u64 3543824036068086856))
+                                        (eq
+                                          (str.load_u16_le_unchecked buf (add fvpos (const u64 8)))
+                                          (const u32 2573))))
+                                    (if v11
                                       (do
                                         (set me (add s fmlen))
                                         (set t ftpos)
                                         (set te ftend)
-                                        (set ver vq)
+                                        (set ver (const u64 1))
                                         (set hstart (add fvpos (const u64 8)))
                                         (set fast_ok (const bool true)))
-                                      (do)))
+                                      (do
+                                        (let wv (str.load_u64_le_unchecked buf (add fvpos (const u64 2))))
+                                        (let vdiff (sub wv (const u64 724288090028331092)))
+                                        (let vq (shr vdiff (const u64 40)))
+                                        (if (and
+                                              (eq (str.load_u16_le_unchecked buf fvpos) (const u32 21576))
+                                              (and (le vq (const u64 9))
+                                                   (eq (shl vq (const u64 40)) vdiff)))
+                                          (do
+                                            (set me (add s fmlen))
+                                            (set t ftpos)
+                                            (set te ftend)
+                                            (set ver vq)
+                                            (set hstart (add fvpos (const u64 8)))
+                                            (set fast_ok (const bool true)))
+                                          (do)))))
                                   (do)))
                               (do)))
                           (do)))
