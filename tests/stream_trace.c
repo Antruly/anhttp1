@@ -81,6 +81,7 @@ int main(void) {
     anhttp1_stream_set_lenient_mask(s, flags);
     if (mode & 1) anhttp1_stream_set_skip_body(s, true);
     if (mode & 2) anhttp1_stream_set_connect_request(s, true);
+    if (mode & 4) anhttp1_stream_set_method(s, ANHTTP1_METHOD_HEAD);
     size_t consumed = 0;
     int64_t rc = anhttp1_stream_feed(s, payload, plen, &consumed);
     drain(s);

@@ -110,6 +110,7 @@ int main(void) {
     c.p = &p;
     p.lenient_flags = (uint16_t)flags;
     if (c.connect_req) p.method = HTTP_CONNECT;
+    if (mode & 4) p.method = HTTP_HEAD;
     llhttp_errno_t e = llhttp_execute(&p, (const char *)payload, plen);
     const char *ep = llhttp_get_error_pos(&p);
     uint64_t epos = (e == HPE_OK) ? 0 : (ep ? (uint64_t)(ep - (const char *)payload) : 0);
