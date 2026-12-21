@@ -111,9 +111,32 @@ int main(void) {
     p.lenient_flags = (uint16_t)flags;
     if (c.connect_req) p.method = HTTP_CONNECT;
     if (mode & 4) p.method = HTTP_HEAD;
-    llhttp_errno_t e = llhttp_execute(&p, (const char *)payload, plen);
-    const char *ep = llhttp_get_error_pos(&p);
-    uint64_t epos = (e == HPE_OK) ? 0 : (ep ? (uint64_t)(ep - (const char *)payload) : 0);
+    llhttp_errno_t e = HPE_OK;
+    uint64_t epos = 0;
+    if (mode & 8) {
+      size_t off = 0;
+      uint64_t stream_off = 0;
+      if (plen < 4) { free(data); return 2; }
+      uint32_t nch = rd32(payload + off); off += 4;
+      for (uint32_t ci = 0; ci < nch && e == HPE_OK; ci++) {
+        if (off + 4 > plen) break;
+        uint32_t cl = rd32(payload + off); off += 4;
+        if (off + cl > plen) cl = (uint32_t)(plen - off);
+        const char *base = (const char *)(payload + off);
+        e = llhttp_execute(&p, base, cl);
+        if (e != HPE_OK) {
+          const char *ep = llhttp_get_error_pos(&p);
+          epos = stream_off + (ep && ep >= base ? (uint64_t)(ep - base) : 0);
+        } else {
+          stream_off += cl;
+        }
+        off += cl;
+      }
+    } else {
+      e = llhttp_execute(&p, (const char *)payload, plen);
+      const char *ep = llhttp_get_error_pos(&p);
+      epos = (e == HPE_OK) ? 0 : (ep ? (uint64_t)(ep - (const char *)payload) : 0);
+    }
     printf("END:%d:%llu ", (int)e, (unsigned long long)epos);
     llhttp_errno_t fe = llhttp_finish(&p);
     printf("FIN:%d\n", (int)fe);

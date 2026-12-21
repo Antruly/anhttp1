@@ -164,6 +164,8 @@
   (fn sl_tr_ev_hp (params) (ret u64) (effects) (return (const u64 86)))
   (fn sl_tr_ev_hstate (params) (ret u64) (effects) (return (const u64 87)))
   (fn sl_tr_ev_empty (params) (ret u64) (effects) (return (const u64 88)))
+  (fn sl_ev_hseen (params) (ret u64) (effects) (return (const u64 89)))
+  (fn sl_tr_ev_hseen (params) (ret u64) (effects) (return (const u64 90)))
   (fn size_slots (params) (ret u64) (effects) (return (const u64 1024)))
 
   (fn magic_val (params) (ret u64) (effects) (return (const u64 11459667753998743380)))
@@ -319,6 +321,8 @@
     (call st_set id (call sl_tr_ev_hp) (const u64 0))
     (call st_set id (call sl_tr_ev_hstate) (const u64 0))
     (call st_set id (call sl_tr_ev_empty) (const u64 0))
+    (call st_set id (call sl_ev_hseen) (const u64 0))
+    (call st_set id (call sl_tr_ev_hseen) (const u64 0))
     (return (const unit)))
 
   (fn http1_new
@@ -1202,7 +1206,8 @@
   (fn emit_header_prefix_line
     (params (id i64) (view string) (view_off u64) (lenient u64)
             (epos u64) (er i64) (rs i64) (p u64) (le u64)
-            (is_trailer bool) (ftyp u64) (vtyp u64) (arena_tag u64))
+            (is_trailer bool) (ftyp u64) (vtyp u64) (arena_tag u64)
+            (seen bool) (pending bool))
     (ret unit)
     (effects alloc)
     (if (ge p le) (do (return (const unit))) (do))
@@ -1211,8 +1216,26 @@
       (do
         (if (ne (band lenient (call len_headers)) (const u64 0))
           (do
-            (call ev_arena_span id vtyp arena_tag (add view_off p) (sub le p))
-            (call emit_complete_ev id (call evt_header_value_complete)))
+            (if seen
+              (do
+                (if pending
+                  (do
+                    (let p2 p)
+                    (let pr (const bool true))
+                    (while (and pr (lt p2 le))
+                      (do
+                        (if (call is_ows_c (str.byte_at view p2))
+                          (do (set p2 (add p2 (const u64 1))))
+                          (do (set pr (const bool false))))))
+                    (if (lt p2 le)
+                      (do
+                        (call ev_arena_span id vtyp arena_tag (add view_off p2) (sub le p2))
+                        (call emit_complete_ev id (call evt_header_value_complete)))
+                      (do)))
+                  (do
+                    (call ev_arena_span id vtyp arena_tag (add view_off p) (sub le p))
+                    (call emit_complete_ev id (call evt_header_value_complete)))))
+              (do)))
           (do))
         (return (const unit)))
       (do))
@@ -1224,14 +1247,34 @@
           (do (set j (add j (const u64 1))))
           (do (set jrun (const bool false))))))
     (let col (const u64 18446744073709551615))
-    (let ci j)
+    (let ci p)
     (let cfind (const bool true))
     (while (and cfind (lt ci le))
       (do
         (if (eq (str.byte_at view ci) (const u8 58))
           (do (set col ci) (set cfind (const bool false)))
           (do (set ci (add ci (const u64 1)))))))
-    (if (or (eq col (const u64 18446744073709551615)) (ne col j))
+    (let field_ok (const bool false))
+    (if (ne col (const u64 18446744073709551615))
+      (do
+        (if (eq col j)
+          (do (set field_ok (const bool true)))
+          (do
+            (if (and (gt j p)
+                     (and (ne (band lenient (call len_headers)) (const u64 0))
+                          (ne (call prefix_special_name view p j) (const u64 0))))
+              (do
+                (let okows (const bool true))
+                (let oi j)
+                (while (and okows (lt oi col))
+                  (do
+                    (if (call is_ows_c (str.byte_at view oi))
+                      (do (set oi (add oi (const u64 1))))
+                      (do (set okows (const bool false))))))
+                (if okows (do (set field_ok (const bool true))) (do)))
+              (do)))))
+      (do))
+    (if (not field_ok)
       (do
         (if (and (gt j p)
                  (and (lt j le)
@@ -1276,13 +1319,58 @@
     (field p u64)
     (field run bool)
     (field pending bool)
-    (field pend_off u64))
+    (field pend_off u64)
+    (field seen bool))
 
-  (fn hdr_line_err
-    (params (view string) (p u64) (le u64) (next u64) (vlen u64)
-            (is_crlf bool) (epos u64) (er i64))
+  (fn ph_eol_info
+    (params (id i64) (view string) (p u64) (vlen u64) (lenient u64))
+    (ret unit)
+    (effects alloc)
+    (let le p)
+    (let lscan (const bool true))
+    (while (and lscan (lt le vlen))
+      (do
+        (let lc (str.byte_at view le))
+        (if (or (eq lc (const u8 13)) (eq lc (const u8 10)))
+          (do (set lscan (const bool false)))
+          (do (set le (add le (const u64 1)))))))
+    (let next p)
+    (let have_eol (const bool false))
+    (let is_crlf (const bool false))
+    (if (lt le vlen)
+      (do
+        (let ec (str.byte_at view le))
+        (if (eq ec (const u8 13))
+          (do
+            (if (and (lt (add le (const u64 1)) vlen)
+                     (eq (str.byte_at view (add le (const u64 1))) (const u8 10)))
+              (do (set next (add le (const u64 2))) (set have_eol (const bool true))
+                  (set is_crlf (const bool true)))
+              (do (set next (add le (const u64 1))))))
+          (do
+            (if (eq ec (const u8 10))
+              (do
+                (set next (add le (const u64 1)))
+                (if (ne (band lenient (call len_optional_cr_before_lf)) (const u64 0))
+                  (do (set have_eol (const bool true)))
+                  (do)))
+              (do)))))
+      (do))
+    (call st_set id (call sl_ev_hp) le)
+    (call st_set id (call sl_ext_line_start) next)
+    (call st_set id (call sl_ext_line_len) (select is_crlf (const u64 1) (const u64 0)))
+    (call st_set id (call sl_tr_ev_hp) (select have_eol (const u64 1) (const u64 0)))
+    (return (const unit)))
+
+  (fn ph_line_err_at
+    (params (id i64) (view string) (p u64) (epos u64) (er i64))
     (ret bool)
-    (effects)
+    (effects alloc)
+    (let vlen (str.len view))
+    (let le (call st_get id (call sl_ev_hp)))
+    (let next (call st_get id (call sl_ext_line_start)))
+    (let is_crlf (ne (call st_get id (call sl_ext_line_len)) (const u64 0)))
+    (let have_eol (ne (call st_get id (call sl_tr_ev_hp)) (const u64 0)))
     (if (eq er (const i64 0)) (do (return (const bool false))) (do))
     (if (lt epos p) (do (return (const bool false))) (do))
     (if (ge le vlen) (do (return (const bool true))) (do))
@@ -1300,89 +1388,77 @@
       (do))
     (return (lt epos next)))
 
-  (fn prefix_hdr_line
+  (fn ph_emit_err_line
     (params (id i64) (view string) (view_off u64) (lenient u64)
-            (epos u64) (er i64) (rs i64) (p u64) (vlen u64)
+            (p u64) (le u64) (epos u64) (er i64) (rs i64)
             (is_trailer bool) (ftyp u64) (vtyp u64) (arena_tag u64)
-            (pending bool) (pend_off u64))
-    (ret ph_res)
+            (seen bool) (pending bool))
+    (ret unit)
     (effects alloc)
-    (let le p)
-    (let lscan (const bool true))
-    (while (and lscan (lt le vlen))
-      (do
-        (let lc (str.byte_at view le))
-        (if (or (eq lc (const u8 13)) (eq lc (const u8 10)))
-          (do (set lscan (const bool false)))
-          (do (set le (add le (const u64 1)))))))
-    (let next p)
-    (let have_eol (const bool false))
-    (let eol_span (const u64 0))
-    (let is_crlf (const bool false))
-    (if (lt le vlen)
-      (do
-        (let ec (str.byte_at view le))
-        (if (eq ec (const u8 13))
-          (do
-            (if (and (lt (add le (const u64 1)) vlen)
-                     (eq (str.byte_at view (add le (const u64 1))) (const u8 10)))
-              (do (set next (add le (const u64 2))) (set have_eol (const bool true))
-                  (set eol_span (const u64 2)) (set is_crlf (const bool true)))
-              (do (set next (add le (const u64 1))) (set eol_span (const u64 1)))))
-          (do
-            (if (eq ec (const u8 10))
-              (do
-                (set next (add le (const u64 1)))
-                (set eol_span (const u64 1))
-                (if (ne (band lenient (call len_optional_cr_before_lf)) (const u64 0))
-                  (do (set have_eol (const bool true)))
-                  (do)))
-              (do)))))
-      (do))
-    (let line_err (call hdr_line_err view p le next vlen is_crlf epos er))
     (let starts_ows (and (lt p le) (call is_ows_c (str.byte_at view p))))
-    (if pending
-      (do
-        (if (and starts_ows (eq (band lenient (call len_headers)) (const u64 0)))
-          (do)
-          (do
-            (call ev_arena_span id vtyp arena_tag (add view_off pend_off) (const u64 0))
-            (call emit_complete_ev id (call evt_header_value_complete))
-            (set pending (const bool false)))))
-      (do))
-    (if line_err
-      (do
-        (call emit_header_prefix_line id view view_off lenient epos er rs p le
-                is_trailer ftyp vtyp arena_tag)
-        (return (make ph_res (field p p) (field run (const bool false))
-                  (field pending pending) (field pend_off pend_off))))
-      (do))
-    (if (not have_eol)
-      (do
-        (if (ne er (const i64 0))
-          (do (call emit_header_prefix_line id view view_off lenient epos er rs p le
-                    is_trailer ftyp vtyp arena_tag))
-          (do))
-        (return (make ph_res (field p p) (field run (const bool false))
-                  (field pending pending) (field pend_off pend_off))))
-      (do))
-    (if (eq p le)
-      (do
-        (return (make ph_res (field p p) (field run (const bool false))
-                  (field pending pending) (field pend_off pend_off))))
-      (do))
     (if starts_ows
       (do
-        (if (ne (band lenient (call len_headers)) (const u64 0))
+        (if (and (ne (band lenient (call len_headers)) (const u64 0))
+                 (or seen (eq (str.byte_at view p) (const u8 32))))
           (do
-            (call ev_arena_span id vtyp arena_tag (add view_off p) (sub le p))
-            (call emit_complete_ev id (call evt_header_value_complete)))
+            (call emit_header_prefix_line id view view_off lenient epos er rs p le
+                    is_trailer ftyp vtyp arena_tag seen pending))
           (do))
-        (return (make ph_res (field p next) (field run (const bool true))
-                  (field pending pending) (field pend_off pend_off))))
+        (return (const unit)))
       (do))
+    (call emit_header_prefix_line id view view_off lenient epos er rs p le
+            is_trailer ftyp vtyp arena_tag seen pending)
+    (return (const unit)))
+
+  (fn ph_skip_ows
+    (params (view string) (p u64) (le u64))
+    (ret u64)
+    (effects)
+    (let p2 p)
+    (let pr (const bool true))
+    (while (and pr (lt p2 le))
+      (do
+        (if (call is_ows_c (str.byte_at view p2))
+          (do (set p2 (add p2 (const u64 1))))
+          (do (set pr (const bool false))))))
+    (return p2))
+
+  (fn ph_cont_line
+    (params (id i64) (view string) (view_off u64) (p u64) (le u64) (next u64)
+            (vtyp u64) (arena_tag u64) (pending bool) (pend_off u64))
+    (ret ph_res)
+    (effects alloc)
+    (if pending
+      (do
+        (let p2 (call ph_skip_ows view p le))
+        (if (lt p2 le)
+          (do
+            (call ev_arena_span id vtyp arena_tag (add view_off p2) (sub le p2))
+            (call emit_complete_ev id (call evt_header_value_complete))
+            (return (make ph_res (field p next) (field run (const bool true))
+                      (field pending (const bool false)) (field pend_off pend_off)
+                      (field seen (const bool true)))))
+          (do
+            (return (make ph_res (field p next) (field run (const bool true))
+                      (field pending pending) (field pend_off pend_off)
+                      (field seen (const bool true)))))))
+      (do
+        (call ev_arena_span id vtyp arena_tag (add view_off p) (sub le p))
+        (call emit_complete_ev id (call evt_header_value_complete))
+        (return (make ph_res (field p next) (field run (const bool true))
+                  (field pending pending) (field pend_off pend_off)
+                  (field seen (const bool true)))))))
+
+  (fn ph_field_line
+    (params (id i64) (view string) (view_off u64) (pfs u64) (le u64) (next u64)
+            (er i64) (epos u64) (rs i64)
+            (ftyp u64) (vtyp u64) (arena_tag u64)
+            (pending bool) (pend_off u64) (seen bool)
+            (is_trailer bool) (lenient u64))
+    (ret ph_res)
+    (effects alloc)
     (let col (const u64 18446744073709551615))
-    (let ci p)
+    (let ci pfs)
     (let cfind (const bool true))
     (while (and cfind (lt ci le))
       (do
@@ -1391,30 +1467,132 @@
           (do (set ci (add ci (const u64 1)))))))
     (if (eq col (const u64 18446744073709551615))
       (do
-        (if (ne er (const i64 0))
-          (do (call emit_header_prefix_line id view view_off lenient epos er rs p le
-                    is_trailer ftyp vtyp arena_tag))
-          (do))
         (return (make ph_res (field p next) (field run (const bool false))
-                  (field pending pending) (field pend_off pend_off))))
+                  (field pending pending) (field pend_off pend_off)
+                  (field seen seen))))
       (do))
-    (if (gt col p)
-      (do (call ev_arena_span id ftyp arena_tag (add view_off p) (sub col p)))
+    (if (gt col pfs)
+      (do (call ev_arena_span id ftyp arena_tag (add view_off pfs) (sub col pfs)))
       (do))
     (call emit_complete_ev id (call evt_header_field_complete))
     (let vs (add col (const u64 1)))
+    (let skip (const bool true))
+    (while (and skip (lt vs le))
+      (do
+        (if (call is_ows_c (str.byte_at view vs))
+          (do (set vs (add vs (const u64 1))))
+          (do (set skip (const bool false))))))
+    (if (eq vs le)
+      (do (set pending (const bool true)) (set pend_off vs))
+      (do
+        (call ev_arena_span id vtyp arena_tag (add view_off vs) (sub le vs))
+        (call emit_complete_ev id (call evt_header_value_complete))))
+    (return (make ph_res (field p next) (field run (const bool true))
+              (field pending pending) (field pend_off pend_off)
+              (field seen (const bool true)))))
+
+  (fn ph_line_empty_val
+    (params (view string) (p u64) (le u64))
+    (ret bool)
+    (effects)
+    (let col (const u64 18446744073709551615))
+    (let ci p)
+    (let cf (const bool true))
+    (while (and cf (lt ci le))
+      (do
+        (if (eq (str.byte_at view ci) (const u8 58))
+          (do (set col ci) (set cf (const bool false)))
+          (do (set ci (add ci (const u64 1)))))))
+    (if (eq col (const u64 18446744073709551615)) (do (return (const bool false))) (do))
+    (let vs (add col (const u64 1)))
     (while (and (lt vs le) (call is_ows_c (str.byte_at view vs)))
       (do (set vs (add vs (const u64 1)))))
-    (if (gt vs le)
-      (do)
+    (return (eq vs le)))
+
+  (fn prefix_hdr_line
+    (params (id i64) (view string) (view_off u64) (lenient u64)
+            (epos u64) (er i64) (rs i64) (p u64) (vlen u64)
+            (is_trailer bool) (ftyp u64) (vtyp u64) (arena_tag u64)
+            (pending bool) (pend_off u64) (seen bool))
+    (ret ph_res)
+    (effects alloc)
+    (call ph_eol_info id view p vlen lenient)
+    (let le (call st_get id (call sl_ev_hp)))
+    (let next (call st_get id (call sl_ext_line_start)))
+    (let is_crlf (ne (call st_get id (call sl_ext_line_len)) (const u64 0)))
+    (let have_eol (ne (call st_get id (call sl_tr_ev_hp)) (const u64 0)))
+    (if (and (not have_eol)
+             (and (lt le vlen)
+                  (and (eq (str.byte_at view le) (const u8 13))
+                       (ne (band lenient (call len_headers)) (const u64 0)))))
       (do
-        (if (eq vs le)
-          (do (set pending (const bool true)) (set pend_off vs))
+        (if (call ph_line_empty_val view p le)
           (do
-            (call ev_arena_span id vtyp arena_tag (add view_off vs) (sub le vs))
-            (call emit_complete_ev id (call evt_header_value_complete))))))
-    (return (make ph_res (field p next) (field run (const bool true))
-              (field pending pending) (field pend_off pend_off))))
+            (set have_eol (const bool true))
+            (set next (add le (const u64 1)))
+            (call st_set id (call sl_ext_line_start) next)
+            (call st_set id (call sl_tr_ev_hp) (const u64 1)))
+          (do)))
+      (do))
+    (let line_err (call ph_line_err_at id view p epos er))
+    (let starts_ows (and (lt p le) (call is_ows_c (str.byte_at view p))))
+    (if (and pending (not starts_ows))
+      (do
+        (call ev_arena_span id vtyp arena_tag (add view_off pend_off) (const u64 0))
+        (call emit_complete_ev id (call evt_header_value_complete))
+        (set pending (const bool false)))
+      (do))
+    (if line_err
+      (do
+        (call ph_emit_err_line id view view_off lenient p le epos er rs
+                is_trailer ftyp vtyp arena_tag seen pending)
+        (return (make ph_res (field p p) (field run (const bool false))
+                  (field pending pending) (field pend_off pend_off)
+                  (field seen seen))))
+      (do))
+    (if (not have_eol)
+      (do
+        (if (ne er (const i64 0))
+          (do
+            (call ph_emit_err_line id view view_off lenient p le epos er rs
+                    is_trailer ftyp vtyp arena_tag seen pending))
+          (do))
+        (return (make ph_res (field p p) (field run (const bool false))
+                  (field pending pending) (field pend_off pend_off)
+                  (field seen seen))))
+      (do))
+    (if (eq p le)
+      (do
+        (return (make ph_res (field p p) (field run (const bool false))
+                  (field pending pending) (field pend_off pend_off)
+                  (field seen seen))))
+      (do))
+    (if starts_ows
+      (do
+        (if (eq (band lenient (call len_headers)) (const u64 0))
+          (do
+            (return (make ph_res (field p p) (field run (const bool false))
+                      (field pending pending) (field pend_off pend_off)
+                      (field seen seen))))
+          (do))
+        (if seen
+          (do
+            (return (call ph_cont_line id view view_off p le next
+                      vtyp arena_tag pending pend_off)))
+          (do))
+        (if (ne (str.byte_at view p) (const u8 32))
+          (do
+            (return (make ph_res (field p p) (field run (const bool false))
+                      (field pending pending) (field pend_off pend_off)
+                      (field seen seen))))
+          (do))
+        (return (call ph_field_line id view view_off (add p (const u64 1)) le next
+                  er epos rs ftyp vtyp arena_tag pending pend_off seen
+                  is_trailer lenient)))
+      (do))
+    (return (call ph_field_line id view view_off p le next
+              er epos rs ftyp vtyp arena_tag pending pend_off seen
+              is_trailer lenient)))
 
   (fn prefix_headers
     (params (id i64) (view string) (view_off u64) (lenient u64)
@@ -1427,16 +1605,18 @@
     (let running (const bool true))
     (let pending (const bool false))
     (let pend_off (const u64 0))
+    (let seen (const bool false))
     (let ftyp (if is_trailer (call evt_trailer_field) (call evt_header_field)))
     (let vtyp (if is_trailer (call evt_trailer_value) (call evt_header_value)))
     (while (and running (lt p vlen))
       (do
         (let r (call prefix_hdr_line id view view_off lenient epos er rs p vlen
-                   is_trailer ftyp vtyp arena_tag pending pend_off))
+                   is_trailer ftyp vtyp arena_tag pending pend_off seen))
         (set p (get r p))
         (set running (get r run))
         (set pending (get r pending))
         (set pend_off (get r pend_off))
+        (set seen (get r seen))
         (drop r)))
     (return (const unit)))
 
@@ -1467,8 +1647,7 @@
                 (if (eq (str.byte_at view (add le (const u64 1))) (const u8 10))
                   (do (set hstart (add le (const u64 2))) (set hs_ok (const bool true)))
                   (do
-                    (if (and is_resp
-                             (ne (band lenient (call len_optional_lf_after_cr)) (const u64 0)))
+                    (if (ne (band lenient (call len_optional_lf_after_cr)) (const u64 0))
                       (do (set hstart (add le (const u64 1))) (set hs_ok (const bool true)))
                       (do)))))
               (do)))
@@ -1533,6 +1712,7 @@
             (if (or (eq c (const u8 32)) (or (eq c (const u8 13)) (eq c (const u8 10))))
               (do (set i (const u64 18446744073709551615)) (set run (const bool false)))
               (do (set i (add i (const u64 1)))))))))
+    (if (eq i lim) (do (return (const u64 18446744073709551615))) (do))
     (return i))
 
   (fn scan_skip_spaces
@@ -1570,6 +1750,8 @@
     (return (select tr (const u64 87) (call sl_ev_hstate))))
   (fn hs_empty_slot (params (tr bool)) (ret u64) (effects)
     (return (select tr (const u64 88) (call sl_ev_empty))))
+  (fn hs_seen_slot (params (tr bool)) (ret u64) (effects)
+    (return (select tr (const u64 90) (call sl_ev_hseen))))
   (fn hs_ftyp (params (tr bool)) (ret u64) (effects)
     (return (select tr (call evt_trailer_field) (call evt_header_field))))
   (fn hs_vtyp (params (tr bool)) (ret u64) (effects)
@@ -1625,28 +1807,42 @@
     (if (and (or (eq c0 (const u8 32)) (eq c0 (const u8 9)))
              (ne (band lenient (call len_headers)) (const u64 0)))
       (do
-        (call flush_empty_hv id view_off hp tr)
-        (call st_set id (call hs_st_slot tr) (const u64 8))
-        (return (const bool true)))
+        (let sslot (call hs_seen_slot tr))
+        (if (eq (call st_get id sslot) (const u64 0))
+          (do
+            (if (eq c0 (const u8 32))
+              (do
+                (call st_set id (call hs_hp_slot tr) (add hp (const u64 1)))
+                (call st_set id sslot (const u64 1))
+                (call st_set id (call hs_st_slot tr) (const u64 1))
+                (return (const bool true)))
+              (do (return (const bool false)))))
+          (do
+            (call st_set id (call hs_st_slot tr) (const u64 8))
+            (return (const bool true)))))
       (do))
     (if (call is_tchar_c c0)
       (do
         (call flush_empty_hv id view_off hp tr)
+        (call st_set id (call hs_seen_slot tr) (const u64 1))
         (call st_set id (call hs_st_slot tr) (const u64 1))
         (return (const bool true)))
       (do))
     (return (const bool false)))
 
   (fn hs_s1
-    (params (id i64) (view string) (view_off u64) (lim u64) (tr bool))
+    (params (id i64) (view string) (view_off u64) (lim u64) (tr bool) (lenient u64))
     (ret bool)
     (effects alloc)
     (let hp (call st_get id (call hs_hp_slot tr)))
     (let j1 hp)
     (let fs (const bool true))
+    (let len_hdr (ne (band lenient (call len_headers)) (const u64 0)))
     (while (and fs (lt j1 lim))
       (do
-        (if (call is_tchar_c (str.byte_at view j1))
+        (let hc (str.byte_at view j1))
+        (if (or (call is_tchar_c hc)
+                (and len_hdr (or (eq hc (const u8 32)) (eq hc (const u8 9)))))
           (do (set j1 (add j1 (const u64 1))))
           (do (set fs (const bool false))))))
     (if (gt j1 hp)
@@ -1754,7 +1950,7 @@
     (return (const bool false)))
 
   (fn hs_s5
-    (params (id i64) (view string) (view_off u64) (lim u64) (tr bool))
+    (params (id i64) (view string) (view_off u64) (lim u64) (tr bool) (lenient u64))
     (ret bool)
     (effects alloc)
     (let hp (call st_get id (call hs_hp_slot tr)))
@@ -1763,6 +1959,12 @@
       (do
         (call st_set id (call hs_empty_slot tr) (const u64 1))
         (call st_set id (call hs_hp_slot tr) (add hp (const u64 1)))
+        (call st_set id (call hs_st_slot tr) (const u64 0))
+        (return (const bool true)))
+      (do))
+    (if (ne (band lenient (call len_headers)) (const u64 0))
+      (do
+        (call st_set id (call hs_empty_slot tr) (const u64 1))
         (call st_set id (call hs_st_slot tr) (const u64 0))
         (return (const bool true)))
       (do))
@@ -1787,6 +1989,18 @@
     (ret bool)
     (effects alloc)
     (let hp (call st_get id (call hs_hp_slot tr)))
+    (let eslot (call hs_empty_slot tr))
+    (if (ne (call st_get id eslot) (const u64 0))
+      (do
+        (let sk (const bool true))
+        (while (and sk (lt hp lim))
+          (do
+            (let oc (str.byte_at view hp))
+            (if (or (eq oc (const u8 32)) (eq oc (const u8 9)))
+              (do (set hp (add hp (const u64 1))))
+              (do (set sk (const bool false))))))
+        (call st_set id (call hs_hp_slot tr) hp))
+      (do))
     (let j3 hp)
     (let rs (const bool true))
     (while (and rs (lt j3 lim))
@@ -1799,7 +2013,10 @@
       (do
         (call ev_arena_span id (call hs_vtyp tr) (call hs_atag tr)
                 (add view_off hp) (sub j3 hp))
-        (call st_set id (call hs_hp_slot tr) j3))
+        (call st_set id (call hs_hp_slot tr) j3)
+        (if (ne (call st_get id eslot) (const u64 0))
+          (do (call st_set id eslot (const u64 0)))
+          (do)))
       (do))
     (if (ge j3 lim) (do (return (const bool true))) (do))
     (let vc5 (str.byte_at view j3))
@@ -1848,7 +2065,7 @@
           (do (set cont (call hs_s0 id view view_off lim vlen lenient tr)))
           (do))
         (if (eq hst (const u64 1))
-          (do (set cont (call hs_s1 id view view_off lim tr)))
+          (do (set cont (call hs_s1 id view view_off lim tr lenient)))
           (do))
         (if (eq hst (const u64 2))
           (do (set cont (call hs_s2 id view view_off lim tr)))
@@ -1860,7 +2077,7 @@
           (do (set cont (call hs_s4 id view lim tr)))
           (do))
         (if (eq hst (const u64 5))
-          (do (set cont (call hs_s5 id view view_off lim tr)))
+          (do (set cont (call hs_s5 id view view_off lim tr lenient)))
           (do))
         (if (eq hst (const u64 7))
           (do (set cont (call hs_s7 id view lim tr)))
@@ -2027,7 +2244,7 @@
     (return (const bool false)))
 
   (fn req_s4
-    (params (id i64) (view string) (view_off u64) (lim u64))
+    (params (id i64) (view string) (view_off u64) (lim u64) (lenient u64))
     (ret bool)
     (effects alloc)
     (let me4 (call scan_req_method_end view lim))
@@ -2058,7 +2275,16 @@
             (call st_set id (call sl_ev_hstate) (const u64 0))
             (call st_set id (call sl_ev_stage) (const u64 5))
             (return (const bool false)))
-          (do (return (const bool false)))))
+          (do
+            (if (ne (band lenient (call len_optional_lf_after_cr)) (const u64 0))
+              (do
+                (let hs3b (add ve4 (const u64 1)))
+                (call st_set id (call sl_ev_hstart) hs3b)
+                (call st_set id (call sl_ev_hp) hs3b)
+                (call st_set id (call sl_ev_hstate) (const u64 0))
+                (call st_set id (call sl_ev_stage) (const u64 5))
+                (return (const bool false)))
+              (do (return (const bool false)))))))
       (do))
     (if (eq ec4 (const u8 10))
       (do
@@ -2072,7 +2298,7 @@
     (return (const bool false)))
 
   (fn scan_req_events
-    (params (id i64) (view string) (view_off u64) (vlen u64) (limit u64))
+    (params (id i64) (view string) (view_off u64) (vlen u64) (limit u64) (lenient u64))
     (ret bool)
     (effects alloc)
     (if (eq vlen (const u64 0)) (do (return (const bool false))) (do))
@@ -2086,7 +2312,7 @@
         (if (eq stg (const u64 1)) (do (set adv (call req_s1 id view view_off lim))) (do))
         (if (eq stg (const u64 2)) (do (set adv (call req_s2 id view view_off lim))) (do))
         (if (eq stg (const u64 3)) (do (set adv (call req_s3 id view view_off lim))) (do))
-        (if (eq stg (const u64 4)) (do (set adv (call req_s4 id view view_off lim))) (do))
+        (if (eq stg (const u64 4)) (do (set adv (call req_s4 id view view_off lim lenient))) (do))
         (if (not adv) (do (set run (const bool false))) (do))))
     (return (ge (call st_get id (call sl_ev_stage)) (const u64 5))))
 
@@ -2146,7 +2372,7 @@
     (return (const bool false)))
 
   (fn resp_s2
-    (params (id i64) (view string) (view_off u64) (lim u64))
+    (params (id i64) (view string) (view_off u64) (lim u64) (lenient u64))
     (ret bool)
     (effects alloc)
     (let psl2 (call scan_find_slash view (const u64 0) lim))
@@ -2203,9 +2429,11 @@
             (if (and (lt (add le0_2 (const u64 1)) lim)
                      (eq (str.byte_at view (add le0_2 (const u64 1))) (const u8 10)))
               (do (set hs2 (add le0_2 (const u64 2))))
-              (do (return (const bool false)))))
-          (do)
-          )
+              (do
+                (if (ne (band lenient (call len_optional_lf_after_cr)) (const u64 0))
+                  (do (set hs2 (add le0_2 (const u64 1))))
+                  (do (return (const bool false)))))))
+          (do))
         (if (eq ec2 (const u8 10))
           (do (set hs2 (add le0_2 (const u64 1))))
           (do))
@@ -2233,7 +2461,16 @@
             (call st_set id (call sl_ev_hstate) (const u64 0))
             (call st_set id (call sl_ev_stage) (const u64 5))
             (return (const bool false)))
-          (do (return (const bool false)))))
+          (do
+            (if (ne (band lenient (call len_optional_lf_after_cr)) (const u64 0))
+              (do
+                (let hs3b (add cs2 (const u64 4)))
+                (call st_set id (call sl_ev_hstart) hs3b)
+                (call st_set id (call sl_ev_hp) hs3b)
+                (call st_set id (call sl_ev_hstate) (const u64 0))
+                (call st_set id (call sl_ev_stage) (const u64 5))
+                (return (const bool false)))
+              (do (return (const bool false)))))))
       (do))
     (if (eq c4_2 (const u8 10))
       (do
@@ -2247,7 +2484,7 @@
     (return (const bool false)))
 
   (fn scan_resp_events
-    (params (id i64) (view string) (view_off u64) (vlen u64) (limit u64))
+    (params (id i64) (view string) (view_off u64) (vlen u64) (limit u64) (lenient u64))
     (ret bool)
     (effects alloc)
     (if (eq vlen (const u64 0)) (do (return (const bool false))) (do))
@@ -2259,7 +2496,7 @@
         (let adv (const bool false))
         (if (eq stg (const u64 0)) (do (set adv (call resp_s0 id view view_off lim))) (do))
         (if (eq stg (const u64 1)) (do (set adv (call resp_s1 id view view_off lim))) (do))
-        (if (eq stg (const u64 2)) (do (set adv (call resp_s2 id view view_off lim))) (do))
+        (if (eq stg (const u64 2)) (do (set adv (call resp_s2 id view view_off lim lenient))) (do))
         (if (not adv) (do (set run (const bool false))) (do))))
     (return (ge (call st_get id (call sl_ev_stage)) (const u64 5))))
 
@@ -2269,8 +2506,8 @@
     (effects alloc)
     (let ready (const bool false))
     (if is_resp
-      (do (set ready (call scan_resp_events id view view_off vlen limit)))
-      (do (set ready (call scan_req_events id view view_off vlen limit))))
+      (do (set ready (call scan_resp_events id view view_off vlen limit lenient)))
+      (do (set ready (call scan_req_events id view view_off vlen limit lenient))))
     (if ready
       (do (call scan_header_events id view view_off vlen limit lenient (const bool false)))
       (do))
@@ -2705,6 +2942,37 @@
     (call st_set id (call sl_phase) (call phase_body_eof))
     (return (const unit)))
 
+  (fn err_safe_limit
+    (params (view string) (hstart u64) (er i64) (epos u64))
+    (ret u64)
+    (effects)
+    (let vlen (str.len view))
+    (if (eq er (call errno_invalid_url))
+      (do
+        (let me (call scan_req_method_end view vlen))
+        (let us (call scan_skip_spaces view me vlen))
+        (return us))
+      (do))
+    (if (or (eq er (call errno_invalid_header_token))
+            (eq er (call errno_unexpected_space)))
+      (do
+        (if (ge epos hstart)
+          (do
+            (let ls epos)
+            (let run (const bool true))
+            (while (and run (gt ls hstart))
+              (do
+                (let pc (str.byte_at view (sub ls (const u64 1))))
+                (if (or (eq pc (const u8 13)) (eq pc (const u8 10)))
+                  (do (set run (const bool false)))
+                  (do (set ls (sub ls (const u64 1)))))))
+            (if (lt ls hstart) (do (return hstart)) (do))
+            (return ls))
+          (do))
+        (return epos))
+      (do))
+    (return epos))
+
   (fn step_head
     (params (id i64))
     (ret unit)
@@ -2794,7 +3062,9 @@
                     (let erf_abs (add (call st_get id (call sl_msg_abs)) epos))
                     (if (eq (call st_get id (call sl_ev_any)) (const u64 0))
                       (do (call emit_head_prefix id hview cur (call st_get id (call sl_lenient)) epos er rs eir))
-                      (do (call emit_head_events_incremental id hview cur avail epos hlenient eir)))
+                      (do
+                        (let hs_lim (call err_safe_limit hview (call st_get id (call sl_ev_hstart)) er epos))
+                        (call emit_head_events_incremental id hview cur avail hs_lim hlenient eir)))
                     (let off_cur (if (gt epos prev) (sub epos prev) (const u64 0)))
                     (let ec (add p0 off_cur))
                     (if (gt ec flen) (do (set ec flen)) (do))
@@ -2936,10 +3206,12 @@
             (if (ne (band lenient (call len_data_after_close)) (const u64 0))
               (do (set p flen))
               (do
-                (call st_set id (call sl_cur_p) p)
-                (call st_set id (call sl_consumed) p)
+                (let p1 (add p (const u64 1)))
+                (if (gt p1 flen) (do (set p1 flen)) (do))
+                (call st_set id (call sl_cur_p) p1)
+                (call st_set id (call sl_consumed) p1)
                 (call emit_error id (call errno_closed_connection) (call rsn_closed_connection)
-                  (add fbase p) p (call phase_closed))
+                  (add fbase p1) p1 (call phase_closed))
                 (return (const unit))))))))
     (call st_set id (call sl_cur_p) p)
     (call st_set id (call sl_consumed) flen)
@@ -3528,6 +3800,7 @@
         (let fl (call st_get id (call sl_eff_flags)))
         (call st_set id (call sl_eff_flags) (bor fl (call flg_trailing)))
         (call st_set id (call sl_flags) (bor (call st_get id (call sl_flags)) (call flg_trailing)))
+        (call st_set id (call sl_tr_ev_hseen) (const u64 0))
         (call st_set id (call sl_phase) (call phase_chunk_trailers))
         (call st_set id (call sl_tr_cur) (call st_get id (call sl_tr_len)))
         (call st_set id (call sl_tr_par) (const u64 0))

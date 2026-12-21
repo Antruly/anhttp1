@@ -83,8 +83,24 @@ int main(void) {
     if (mode & 2) anhttp1_stream_set_connect_request(s, true);
     if (mode & 4) anhttp1_stream_set_method(s, ANHTTP1_METHOD_HEAD);
     size_t consumed = 0;
-    int64_t rc = anhttp1_stream_feed(s, payload, plen, &consumed);
-    drain(s);
+    int64_t rc = 0;
+    if (mode & 8) {
+      size_t off = 0;
+      if (plen < 4) { anhttp1_stream_free(s); free(data); return 2; }
+      uint32_t nch = rd32(payload + off); off += 4;
+      for (uint32_t ci = 0; ci < nch; ci++) {
+        if (off + 4 > plen) break;
+        uint32_t cl = rd32(payload + off); off += 4;
+        if (off + cl > plen) cl = (uint32_t)(plen - off);
+        rc = anhttp1_stream_feed(s, payload + off, cl, &consumed);
+        drain(s);
+        off += cl;
+        if (rc != 0) break;
+      }
+    } else {
+      rc = anhttp1_stream_feed(s, payload, plen, &consumed);
+      drain(s);
+    }
     int64_t err = anhttp1_stream_errno(s);
     uint64_t epos = anhttp1_stream_error_pos(s);
     (void)rc;
