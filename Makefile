@@ -77,6 +77,17 @@ capi-test: capi-smoke
 		echo "capi-test: C compiler '$(CC)' not found; skipped C smoke"; \
 	fi
 
+bench-capi: lib prepare
+	@if [ -f "$(LLHTTP_DIR)/src/llhttp.c" ]; then \
+		$(CC) -O3 -g -Iinclude -I$(LLHTTP_DIR)/include tests/bench/bench_capi.c \
+			$(LLHTTP_DIR)/src/llhttp.c $(LLHTTP_DIR)/src/api.c $(LLHTTP_DIR)/src/http.c \
+			-L$(BUILD) -lanhttp1 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/bench_capi && \
+		python3 tests/bench/messages.py tests/bench/messages.bin && \
+		python3 tests/bench/bench_capi.py; \
+	else \
+		echo "bench-capi: skipped (llhttp sources not found at $(LLHTTP_DIR))"; \
+	fi
+
 fmt: prepare
 	@for f in src/*.anl tests/*.anl tests/bench/*.anl; do \
 	  $(ANLANGC) fmt "$$f" "$(BUILD)/fmt_$$(basename $$f)" || exit 1; \
