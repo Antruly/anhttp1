@@ -12,7 +12,8 @@ export ANLANG_INCLUDE_PATH ANLANG_CLANG
 
 BUILD := build
 
-.PHONY: all build build-diff build-bench check fmt test diff-test split-test llhttp-oracle llhttp-diff bench clean
+LIBSRC := src/capi.anl src/model.anl src/api.anl src/parse.anl src/scan.anl src/chunked.anl
+.PHONY: all build build-diff build-bench check fmt test diff-test split-test llhttp-oracle llhttp-diff bench lib capi-smoke capi-test bench-capi clean
 
 all: build
 
@@ -55,8 +56,26 @@ build-bench: prepare
 
 check:
 	$(ANLANGC) check src/main.anl
+	$(ANLANGC) check src/capi.anl
 	$(ANLANGC) check tests/logic_test.anl
 	$(ANLANGC) check tests/bench/bench_anhttp1.anl
+
+lib: $(BUILD)/libanhttp1.so
+
+$(BUILD)/libanhttp1.so: $(LIBSRC) include/anhttp1.h | prepare
+	$(ANLANGC) build --shared src/capi.anl -o $@
+
+capi-smoke: lib
+	python3 tests/capi_smoke.py
+
+capi-test: capi-smoke
+	@if command -v $(CC) >/dev/null 2>&1; then \
+		$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Iinclude tests/capi_c_smoke.c \
+			-L$(BUILD) -lanhttp1 -Wl,-rpath,'$$ORIGIN' -o $(BUILD)/capi_c_smoke && \
+		./$(BUILD)/capi_c_smoke; \
+	else \
+		echo "capi-test: C compiler '$(CC)' not found; skipped C smoke"; \
+	fi
 
 fmt: prepare
 	@for f in src/*.anl tests/*.anl tests/bench/*.anl; do \

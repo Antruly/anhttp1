@@ -1,0 +1,804 @@
+(anl 1
+  (module anhttp1.capi)
+
+  ;; C ABI shared library for anhttp1.  Exported symbols use the anhttp1_
+  ;; prefix; the public header is include/anhttp1.h.
+
+  (import "model.anl"
+    (only parse_result parse_options chunked_result header_line_off error_message))
+  (import "api.anl"
+    (only parse_request_with parse_response_with))
+  (import "chunked.anl"
+    (only chunked_new chunked_keeping_trailers
+          chunked_decode chunked_free))
+
+  ;; ------------------------------------------------------------------
+  ;; ABI constants (kept in sync with include/anhttp1.h)
+  ;;   return codes: 0 OK, 1 MORE (chunked input incomplete),
+  ;;   -1 invalid argument/handle, -2 no memory, -3 buffer too small,
+  ;;   -4 invalid chunked body, -5 header index out of range
+  ;; ------------------------------------------------------------------
+
+  (fn rc_ok (params) (ret i64) (effects) (return (const i64 0)))
+  (fn rc_more (params) (ret i64) (effects) (return (const i64 1)))
+  (fn rc_invalid_argument (params) (ret i64) (effects) (return (const i64 -1)))
+  (fn rc_no_memory (params) (ret i64) (effects) (return (const i64 -2)))
+  (fn rc_buffer_too_small (params) (ret i64) (effects) (return (const i64 -3)))
+  (fn rc_chunked (params) (ret i64) (effects) (return (const i64 -4)))
+  (fn rc_no_header (params) (ret i64) (effects) (return (const i64 -5)))
+
+  ;; Largest accepted input length (matching anjson's 1<<48 guard).
+  (fn max_input_len (params) (ret u64) (effects) (return (const u64 281474976710656)))
+
+  ;; ------------------------------------------------------------------
+  ;; Result carrier
+  ;;
+  ;; An AnLang bytes handle holding 17 little-endian u64 fields:
+  ;;   0 status, 8 err, 16 method_off, 24 method_len, 32 target_off,
+  ;;   40 target_len, 48 reason_off, 56 reason_len, 64 minor_version,
+  ;;   72 http_status, 80 head_len, 88 body_kind, 96 body_len,
+  ;;   104 header_count, 112 input_handle, 120 hdrs_handle, 128 input_len.
+  ;; The carrier owns a private copy of the input bytes and the header
+  ;; span vector; anhttp1_result_free releases all three.
+  ;; ------------------------------------------------------------------
+
+  (fn c_status (params) (ret u64) (effects) (return (const u64 0)))
+  (fn c_err (params) (ret u64) (effects) (return (const u64 8)))
+  (fn c_method_off (params) (ret u64) (effects) (return (const u64 16)))
+  (fn c_method_len (params) (ret u64) (effects) (return (const u64 24)))
+  (fn c_target_off (params) (ret u64) (effects) (return (const u64 32)))
+  (fn c_target_len (params) (ret u64) (effects) (return (const u64 40)))
+  (fn c_reason_off (params) (ret u64) (effects) (return (const u64 48)))
+  (fn c_reason_len (params) (ret u64) (effects) (return (const u64 56)))
+  (fn c_minor (params) (ret u64) (effects) (return (const u64 64)))
+  (fn c_http_status (params) (ret u64) (effects) (return (const u64 72)))
+  (fn c_head_len (params) (ret u64) (effects) (return (const u64 80)))
+  (fn c_body_kind (params) (ret u64) (effects) (return (const u64 88)))
+  (fn c_body_len (params) (ret u64) (effects) (return (const u64 96)))
+  (fn c_header_count (params) (ret u64) (effects) (return (const u64 104)))
+  (fn c_input (params) (ret u64) (effects) (return (const u64 112)))
+  (fn c_hdrs (params) (ret u64) (effects) (return (const u64 120)))
+  (fn c_input_len (params) (ret u64) (effects) (return (const u64 128)))
+  (fn c_size (params) (ret u64) (effects) (return (const u64 136)))
+
+  (fn carrier_get
+    (inline)
+    (params (id i64) (off u64))
+    (ret u64)
+    (effects alloc)
+    (if (le id (const i64 0))
+      (do (return (const u64 0)))
+      (do))
+    (return (bytes.load_u64_le id off (const u64 0))))
+
+  (fn carrier_make
+    (params (r parse_result) (inp i64) (hdrs i64) (inlen u64))
+    (ret i64)
+    (effects alloc)
+    (let c (bytes.new (call c_size)))
+    (if (le c (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let sl (bytes.set_len c (call c_size)))
+    (if (not sl)
+      (do
+        (bytes.free c)
+        (return (const i64 0)))
+      (do))
+    (let ok (const bool true))
+    (set ok (and ok (bytes.store_u64_le c (call c_status)
+                            (cast wrap u64 (get r status)))))
+    (set ok (and ok (bytes.store_u64_le c (call c_err)
+                            (cast wrap u64 (get r err)))))
+    (set ok (and ok (bytes.store_u64_le c (call c_method_off)
+                            (get r method_off))))
+    (set ok (and ok (bytes.store_u64_le c (call c_method_len)
+                            (get r method_len))))
+    (set ok (and ok (bytes.store_u64_le c (call c_target_off)
+                            (get r target_off))))
+    (set ok (and ok (bytes.store_u64_le c (call c_target_len)
+                            (get r target_len))))
+    (set ok (and ok (bytes.store_u64_le c (call c_reason_off)
+                            (get r reason_off))))
+    (set ok (and ok (bytes.store_u64_le c (call c_reason_len)
+                            (get r reason_len))))
+    (set ok (and ok (bytes.store_u64_le c (call c_minor)
+                            (get r minor_version))))
+    (set ok (and ok (bytes.store_u64_le c (call c_http_status)
+                            (get r http_status))))
+    (set ok (and ok (bytes.store_u64_le c (call c_head_len)
+                            (get r head_len))))
+    (set ok (and ok (bytes.store_u64_le c (call c_body_kind)
+                            (get r body_kind))))
+    (set ok (and ok (bytes.store_u64_le c (call c_body_len)
+                            (get r body_len))))
+    (set ok (and ok (bytes.store_u64_le c (call c_header_count)
+                            (get r header_count))))
+    (set ok (and ok (bytes.store_u64_le c (call c_input)
+                            (cast wrap u64 inp))))
+    (set ok (and ok (bytes.store_u64_le c (call c_hdrs)
+                            (cast wrap u64 hdrs))))
+    (set ok (and ok (bytes.store_u64_le c (call c_input_len) inlen)))
+    (drop r)
+    (if (not ok)
+      (do
+        (bytes.free c)
+        (return (const i64 0)))
+      (do))
+    (return c))
+
+  ;; ------------------------------------------------------------------
+  ;; Buffer copy helper (shared by accessors and chunked decode)
+  ;;
+  ;; Semantics match anjson_path_string():
+  ;;   out_len required; out == NULL with cap == 0 is a size query;
+  ;;   out == NULL with cap > 0 is invalid;
+  ;;   cap < len -> BUFFER_TOO_SMALL with *out_len = len and out untouched;
+  ;;   cap >= len writes len bytes; if cap >= len + 1 a trailing NUL is
+  ;;   written.  *out_len always excludes the optional NUL.
+  ;; ------------------------------------------------------------------
+
+  (fn copy_from_bytes
+    (params (src i64) (off u64) (len u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (ptr.is_null out)
+      (do
+        (if (eq len (const u64 0))
+          (do (return (call rc_ok)))
+          (do
+            (ptr.store out_len len)
+            (return (call rc_buffer_too_small)))))
+      (do))
+    (if (gt len cap)
+      (do
+        (ptr.store out_len len)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (let ok (bytes.copy_to_raw src off out len))
+    (if (not ok)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid_argument)))
+      (do))
+    (if (ge cap (add len (const u64 1)))
+      (do
+        (let addr (unsafe (ptr.to_u64 out)))
+        (let pn (unsafe (ptr.from_u64 u8 (add addr len))))
+        (unsafe (ptr.store pn (const u8 0))))
+      (do))
+    (ptr.store out_len len)
+    (return (call rc_ok)))
+
+  ;; Copy an AnLang string literal into a caller buffer with the same
+  ;; semantics.  Only used by anhttp1_error_name.
+  (fn copy_from_string
+    (params (s string) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (let n (str.len s))
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (ptr.is_null out)
+      (do
+        (if (eq n (const u64 0))
+          (do (return (call rc_ok)))
+          (do
+            (ptr.store out_len n)
+            (return (call rc_buffer_too_small)))))
+      (do))
+    (if (gt n cap)
+      (do
+        (ptr.store out_len n)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (if (eq n (const u64 0))
+      (do
+        (if (ge cap (const u64 1))
+          (do
+            (let zaddr (unsafe (ptr.to_u64 out)))
+            (let zp (unsafe (ptr.from_u64 u8 zaddr)))
+            (unsafe (ptr.store zp (const u8 0))))
+          (do))
+        (ptr.store out_len (const u64 0))
+        (return (call rc_ok)))
+      (do))
+    (let b (bytes.new (add n (const u64 1))))
+    (if (le b (const i64 0))
+      (do (return (call rc_no_memory)))
+      (do))
+    (let ap (bytes.append_str b s))
+    (if (not ap)
+      (do
+        (bytes.free b)
+        (return (call rc_no_memory)))
+      (do))
+    (let ok (bytes.copy_to_raw b (const u64 0) out n))
+    (bytes.free b)
+    (if (not ok)
+      (do
+        (ptr.store out_len (const u64 0))
+        (return (call rc_invalid_argument)))
+      (do))
+    (if (ge cap (add n (const u64 1)))
+      (do
+        (let addr (unsafe (ptr.to_u64 out)))
+        (let pn (unsafe (ptr.from_u64 u8 (add addr n))))
+        (unsafe (ptr.store pn (const u8 0))))
+      (do))
+    (ptr.store out_len n)
+    (return (call rc_ok)))
+
+  ;; ------------------------------------------------------------------
+  ;; Parse entry points
+  ;; ------------------------------------------------------------------
+
+  (fn parse_common
+    (params (data (rawptr u8)) (len u64) (max_headers u64)
+            (is_resp bool) (head bool) (connect bool))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (const i64 0)))
+      (do))
+    (if (gt len (call max_input_len))
+      (do (return (const i64 0)))
+      (do))
+    (let hb (bytes.new_from_raw data len))
+    (if (le hb (const i64 0))
+      (do (return (const i64 0)))
+      (do))
+    (let hcap (if (lt max_headers (const u64 16))
+                  (const u64 16)
+                  (if (lt max_headers (const u64 128))
+                    max_headers
+                    (const u64 128))))
+    (let hdrs (vec.new_u32 hcap))
+    (if (le hdrs (const i64 0))
+      (do
+        (bytes.free hb)
+        (return (const i64 0)))
+      (do))
+    (let buf (bytes.as_string hb (const u64 0) len))
+    (let r
+      (if is_resp
+        (do (call parse_response_with buf hdrs max_headers head connect))
+        (do
+          (let opts (make parse_options
+                      (field last_len (const u64 0))
+                      (field max_headers max_headers)))
+          (call parse_request_with buf hdrs opts))))
+    (let c (call carrier_make r hb hdrs len))
+    (if (le c (const i64 0))
+      (do
+        (vec.free_u32 hdrs)
+        (bytes.free hb)
+        (return (const i64 0)))
+      (do))
+    (return c))
+
+  (fn anhttp1_parse_request
+    (doc "Parse a request head from a complete buffer; returns an opaque result handle or 0.")
+    (params (data (rawptr u8)) (len u64) (max_headers u64))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call parse_common data len max_headers (const bool false)
+              (const bool false) (const bool false))))
+
+  (fn anhttp1_parse_response
+    (doc "Parse a response head; head_request/connect_request select RFC 9112 framing.")
+    (params (data (rawptr u8)) (len u64) (max_headers u64)
+            (head_request bool) (connect_request bool))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call parse_common data len max_headers (const bool true)
+              head_request connect_request)))
+
+  (fn anhttp1_result_free
+    (doc "Release a result handle, its private input copy and header span table.")
+    (params (id i64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (if (le id (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (let inp (cast wrap i64 (call carrier_get id (call c_input))))
+    (let hdrs (cast wrap i64 (call carrier_get id (call c_hdrs))))
+    (if (gt inp (const i64 0))
+      (do (bytes.free inp))
+      (do))
+    (if (gt hdrs (const i64 0))
+      (do (vec.free_u32 hdrs))
+      (do))
+    (bytes.free id)
+    (return (const unit)))
+
+  ;; ------------------------------------------------------------------
+  ;; Result scalar accessors
+  ;; ------------------------------------------------------------------
+
+  (fn anhttp1_result_status
+    (doc "0 partial, 1 complete, 2 error; -1 for an invalid handle.")
+    (params (id i64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (if (le id (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call carrier_get id (call c_status)))))
+
+  (fn anhttp1_result_err
+    (doc "Parse error code 0..14; -1 for an invalid handle.")
+    (params (id i64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (if (le id (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (return (cast wrap i64 (call carrier_get id (call c_err)))))
+
+  (fn anhttp1_result_method_off
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_method_off))))
+  (fn anhttp1_result_method_len
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_method_len))))
+  (fn anhttp1_result_target_off
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_target_off))))
+  (fn anhttp1_result_target_len
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_target_len))))
+  (fn anhttp1_result_reason_off
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_reason_off))))
+  (fn anhttp1_result_reason_len
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_reason_len))))
+  (fn anhttp1_result_minor_version
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_minor))))
+  (fn anhttp1_result_http_status
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_http_status))))
+  (fn anhttp1_result_head_len
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_head_len))))
+  (fn anhttp1_result_body_off
+    (doc "Body start offset in the parsed input; equals head_len for complete results, 0 otherwise.")
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (if (ne (call anhttp1_result_status id) (const i64 1))
+      (do (return (const u64 0)))
+      (do))
+    (return (call carrier_get id (call c_head_len))))
+  (fn anhttp1_result_body_kind
+    (doc "0 empty, 1 Content-Length, 2 chunked, 3 close-delimited.")
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_body_kind))))
+  (fn anhttp1_result_body_len
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_body_len))))
+  (fn anhttp1_result_header_count
+    (params (id i64)) (ret u64) (effects alloc) (export c)
+    (return (call carrier_get id (call c_header_count))))
+
+  ;; ------------------------------------------------------------------
+  ;; Result text accessors
+  ;; ------------------------------------------------------------------
+
+  (fn copy_result_span
+    (params (id i64) (off_field u64) (len_field u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (le id (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let inp (cast wrap i64 (call carrier_get id (call c_input))))
+    (if (le inp (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let off (call carrier_get id off_field))
+    (let len (call carrier_get id len_field))
+    (return (call copy_from_bytes inp off len out cap out_len)))
+
+  (fn anhttp1_result_method
+    (params (id i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_result_span id (call c_method_off) (call c_method_len)
+              out cap out_len)))
+
+  (fn anhttp1_result_target
+    (params (id i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_result_span id (call c_target_off) (call c_target_len)
+              out cap out_len)))
+
+  (fn anhttp1_result_reason
+    (params (id i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_result_span id (call c_reason_off) (call c_reason_len)
+              out cap out_len)))
+
+  (type struct span
+    (field off u64)
+    (field len u64))
+
+  (fn hdr_name_span
+    (params (buf string) (hdrs i64) (idx u64))
+    (ret span)
+    (effects alloc)
+    (let s (call header_line_off hdrs idx))
+    (let n (str.len buf))
+    (let p s)
+    (let done (const bool false))
+    (while (and (lt p n) (not done))
+      (do
+        (let c (str.byte_at buf p))
+        (if (or (eq c (const u8 58))
+                (or (eq c (const u8 13)) (eq c (const u8 10))))
+          (do (set done (const bool true)))
+          (do (set p (add p (const u64 1)))))))
+    (return (make span (field off s) (field len (sub p s)))))
+
+  (fn ows_byte
+    (inline)
+    (params (c u8))
+    (ret bool)
+    (effects)
+    (if (eq c (const u8 32))
+      (do (return (const bool true)))
+      (do))
+    (return (eq c (const u8 9))))
+
+  (fn hdr_value_span
+    (params (buf string) (hdrs i64) (idx u64))
+    (ret span)
+    (effects alloc)
+    (let n (str.len buf))
+    (let p (call header_line_off hdrs idx))
+    (let colon (const bool false))
+    (let stop (const bool false))
+    (while (and (lt p n) (and (not colon) (not stop)))
+      (do
+        (let c (str.byte_at buf p))
+        (if (eq c (const u8 58))
+          (do (set colon (const bool true)))
+          (do
+            (if (or (eq c (const u8 13)) (eq c (const u8 10)))
+              (do (set stop (const bool true)))
+              (do (set p (add p (const u64 1)))))))))
+    (if (not colon)
+      (do (return (make span (field off (const u64 0)) (field len (const u64 0)))))
+      (do))
+    (set p (add p (const u64 1)))
+    (while (and (lt p n) (call ows_byte (str.byte_at buf p)))
+      (do (set p (add p (const u64 1)))))
+    (let e p)
+    (let edone (const bool false))
+    (while (and (lt e n) (not edone))
+      (do
+        (let ec (str.byte_at buf e))
+        (if (or (eq ec (const u8 13)) (eq ec (const u8 10)))
+          (do (set edone (const bool true)))
+          (do (set e (add e (const u64 1)))))))
+    (while (and (gt e p) (call ows_byte (str.byte_at buf (sub e (const u64 1)))))
+      (do (set e (sub e (const u64 1)))))
+    (return (make span (field off p) (field len (sub e p)))))
+
+  (fn copy_header_part
+    (params (id i64) (idx u64) (is_val bool)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (le id (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let hc (call carrier_get id (call c_header_count)))
+    (if (ge idx hc)
+      (do (return (call rc_no_header)))
+      (do))
+    (let inp (cast wrap i64 (call carrier_get id (call c_input))))
+    (let hdrs (cast wrap i64 (call carrier_get id (call c_hdrs))))
+    (if (or (le inp (const i64 0)) (le hdrs (const i64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let inlen (call carrier_get id (call c_input_len)))
+    (let buf (bytes.as_string inp (const u64 0) inlen))
+    (let sp
+      (if is_val
+        (do (call hdr_value_span buf hdrs idx))
+        (do (call hdr_name_span buf hdrs idx))))
+    (let off (get sp off))
+    (let len (get sp len))
+    (drop sp)
+    (return (call copy_from_bytes inp off len out cap out_len)))
+
+  (fn anhttp1_result_header_name
+    (params (id i64) (idx u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_header_part id idx (const bool false) out cap out_len)))
+
+  (fn anhttp1_result_header_value
+    (params (id i64) (idx u64)
+            (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_header_part id idx (const bool true) out cap out_len)))
+
+  (fn anhttp1_error_name
+    (doc "Copy a human-readable error message for code 0..14 into a caller buffer.")
+    (params (code i64) (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (return (call copy_from_string (call error_message code) out cap out_len)))
+
+  ;; ------------------------------------------------------------------
+  ;; Chunked decode
+  ;; ------------------------------------------------------------------
+
+  (fn anhttp1_chunked_decode
+    (doc "One-shot stateless chunked decode; returns 0 done, 1 more input needed.")
+    (params (data (rawptr u8)) (len u64)
+            (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)) (rest_out (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (not (ptr.is_null rest_out))
+      (do (ptr.store rest_out (const u64 0)))
+      (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let hb (bytes.new_from_raw data len))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_memory)))
+      (do))
+    (let dec (call chunked_new))
+    (if (le dec (const i64 0))
+      (do
+        (bytes.free hb)
+        (return (call rc_no_memory)))
+      (do))
+    (let r (call chunked_decode dec hb len))
+    (let st (get r status))
+    (let outn (get r out))
+    (let restn (get r rest))
+    (drop r)
+    (call chunked_free dec)
+    (if (eq st (const i64 2))
+      (do
+        (bytes.free hb)
+        (return (call rc_chunked)))
+      (do))
+    (if (not (ptr.is_null rest_out))
+      (do (ptr.store rest_out restn))
+      (do))
+    (let rc (if (eq st (const i64 1)) (call rc_ok) (call rc_more)))
+    (if (ptr.is_null out)
+      (do
+        (if (eq outn (const u64 0))
+          (do
+            (bytes.free hb)
+            (return rc))
+          (do
+            (ptr.store out_len outn)
+            (bytes.free hb)
+            (return (call rc_buffer_too_small)))))
+      (do))
+    (if (gt outn cap)
+      (do
+        (ptr.store out_len outn)
+        (bytes.free hb)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (let ok (bytes.copy_to_raw hb (const u64 0) out outn))
+    (if (not ok)
+      (do
+        (bytes.free hb)
+        (return (call rc_invalid_argument)))
+      (do))
+    (if (ge cap (add outn (const u64 1)))
+      (do
+        (let addr (unsafe (ptr.to_u64 out)))
+        (let pn (unsafe (ptr.from_u64 u8 (add addr outn))))
+        (unsafe (ptr.store pn (const u8 0))))
+      (do))
+    (ptr.store out_len outn)
+    (bytes.free hb)
+    (return rc))
+
+  (fn anhttp1_chunked_new
+    (doc "Create an incremental chunked decoder handle; keep_trailers stops at the trailer section.")
+    (params (keep_trailers bool))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (if keep_trailers
+      (do (return (call chunked_keeping_trailers)))
+      (do))
+    (return (call chunked_new)))
+
+  (fn anhttp1_chunked_free
+    (doc "Release a chunked decoder handle.")
+    (params (dec i64))
+    (ret unit)
+    (effects alloc)
+    (export c)
+    (if (le dec (const i64 0))
+      (do (return (const unit)))
+      (do))
+    (call chunked_free dec)
+    (return (const unit)))
+
+  (fn restore_decoder
+    (params (dec i64) (s0 u32) (s1 u32) (s2 u32) (s3 u32))
+    (ret unit)
+    (effects alloc)
+    (let w0 (vec.set_u32 dec (const u64 0) s0))
+    (let w1 (vec.set_u32 dec (const u64 1) s1))
+    (let w2 (vec.set_u32 dec (const u64 2) s2))
+    (let w3 (vec.set_u32 dec (const u64 3) s3))
+    (drop w0) (drop w1) (drop w2) (drop w3)
+    (return (const unit)))
+
+  (fn anhttp1_chunked_feed
+    (doc "Feed one chunk to an incremental decoder; returns 0 done, 1 more input needed.")
+    (params (dec i64) (data (rawptr u8)) (len u64)
+            (out (rawptr-mut u8)) (cap u64)
+            (out_len (rawptr-mut u64)) (rest_out (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (ptr.is_null out_len)
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (ptr.store out_len (const u64 0))
+    (if (not (ptr.is_null rest_out))
+      (do (ptr.store rest_out (const u64 0)))
+      (do))
+    (if (le dec (const i64 0))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (and (ptr.is_null out) (gt cap (const u64 0)))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (if (gt len (call max_input_len))
+      (do (return (call rc_invalid_argument)))
+      (do))
+    (let s0 (vec.get_u32 dec (const u64 0) (const u32 0)))
+    (let s1 (vec.get_u32 dec (const u64 1) (const u32 0)))
+    (let s2 (vec.get_u32 dec (const u64 2) (const u32 0)))
+    (let s3 (vec.get_u32 dec (const u64 3) (const u32 0)))
+    (let hb (bytes.new_from_raw data len))
+    (if (le hb (const i64 0))
+      (do (return (call rc_no_memory)))
+      (do))
+    (let r (call chunked_decode dec hb len))
+    (let st (get r status))
+    (let outn (get r out))
+    (let restn (get r rest))
+    (drop r)
+    (if (eq st (const i64 2))
+      (do
+        (bytes.free hb)
+        (return (call rc_chunked)))
+      (do))
+    (let rc (if (eq st (const i64 1)) (call rc_ok) (call rc_more)))
+    ;; A size query or insufficient output capacity must not consume input:
+    ;; restore the two-register decoder state so the caller can retry.
+    (if (ptr.is_null out)
+      (do
+        (call restore_decoder dec s0 s1 s2 s3)
+        (ptr.store out_len outn)
+        (if (not (ptr.is_null rest_out))
+          (do (ptr.store rest_out restn))
+          (do))
+        (bytes.free hb)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (if (gt outn cap)
+      (do
+        (call restore_decoder dec s0 s1 s2 s3)
+        (ptr.store out_len outn)
+        (if (not (ptr.is_null rest_out))
+          (do (ptr.store rest_out restn))
+          (do))
+        (bytes.free hb)
+        (return (call rc_buffer_too_small)))
+      (do))
+    (let ok (bytes.copy_to_raw hb (const u64 0) out outn))
+    (if (not ok)
+      (do
+        (call restore_decoder dec s0 s1 s2 s3)
+        (bytes.free hb)
+        (return (call rc_invalid_argument)))
+      (do))
+    (if (ge cap (add outn (const u64 1)))
+      (do
+        (let addr (unsafe (ptr.to_u64 out)))
+        (let pn (unsafe (ptr.from_u64 u8 (add addr outn))))
+        (unsafe (ptr.store pn (const u8 0))))
+      (do))
+    (ptr.store out_len outn)
+    (if (not (ptr.is_null rest_out))
+      (do (ptr.store rest_out restn))
+      (do))
+    (bytes.free hb)
+    (return rc))
+
+)
