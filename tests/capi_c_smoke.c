@@ -421,6 +421,40 @@ int main(void) {
         sp = anhttp1_stream_new(ANHTTP1_STREAM_REQUEST);
         CHECK(sp > 0, "stream new after free");
         anhttp1_stream_free(sp);
+
+        /* Batch borrowed event buffer API. */
+        sp = anhttp1_stream_new(ANHTTP1_STREAM_REQUEST);
+        static const char bevm[] = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nbody";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)bevm, strlen(bevm), &consumed);
+        const anhttp1_event *bevs = NULL;
+        size_t bevcount = 0;
+        CHECK(rc == ANHTTP1_STREAM_OK && consumed == strlen(bevm),
+              "stream event_buffer feed");
+        CHECK(anhttp1_stream_event_buffer(sp, &bevs, &bevcount) == 0 &&
+                  bevs != NULL && bevcount > 0,
+              "stream event_buffer returns array");
+        int b_saw_body = 0, b_saw_cl = 0, b_saw_mc = 0;
+        for (size_t i = 0; i < bevcount; i++) {
+            if (bevs[i].type == ANHTTP1_EVT_BODY && bevs[i].len == 4 &&
+                bevs[i].data && memcmp(bevs[i].data, "body", 4) == 0)
+                b_saw_body = 1;
+            if (bevs[i].type == ANHTTP1_EVT_HEADERS_COMPLETE &&
+                (bevs[i].flags & ANHTTP1_F_CONTENT_LENGTH) &&
+                bevs[i].aux == 4)
+                b_saw_cl = 1;
+            if (bevs[i].type == ANHTTP1_EVT_MESSAGE_COMPLETE)
+                b_saw_mc = 1;
+        }
+        CHECK(b_saw_body && b_saw_cl && b_saw_mc, "stream event_buffer body/flags/complete");
+        CHECK(anhttp1_stream_event_next(sp, &ev) == 0,
+              "stream event_next empty after batch drain");
+        CHECK(anhttp1_stream_event_buffer(0, &bevs, &bevcount) == -1 &&
+                  anhttp1_stream_event_buffer(sp, NULL, &bevcount) == -1,
+              "stream event_buffer bad args");
+        CHECK(anhttp1_stream_finish(sp) == 0 &&
+                  anhttp1_stream_event_buffer(sp, &bevs, &bevcount) == 0 &&
+                  bevcount >= 1, "stream event_buffer finish events");
+        anhttp1_stream_free(sp);
     }
 
     anhttp1_result_free(h);

@@ -26,7 +26,7 @@
           http1_upgrade http1_flags http1_content_length
           http1_should_keep_alive http1_message_needs_eof
           http1_event_count http1_event_cursor http1_event_next
-          http1_event_get http1_event_pop))
+          http1_event_get http1_event_pop http1_event_buffer))
   (import "hdefs.anl"
     (only errno_name evt_message_begin evt_method evt_url evt_status
           evt_protocol evt_version evt_header_field evt_header_value
@@ -1574,6 +1574,26 @@
     (if (call http1_event_pop parser out)
       (do (return (const i64 1)))
       (do (return (const i64 0)))))
+
+  (fn anhttp1_stream_event_buffer
+    (doc "Materialize queued events and return the borrowed event array.")
+    (params (parser i64) (out_events (rawptr-mut u8)) (out_count (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (or (le parser (const i64 0))
+            (or (ptr.is_null out_events) (ptr.is_null out_count)))
+      (do (return (const i64 -1))) (do))
+    (let cur0 (call http1_event_cursor parser))
+    (let cnt0 (call http1_event_count parser))
+    (let base (call http1_event_buffer parser))
+    (if (eq base (const u64 0))
+      (do (return (const i64 -1))) (do))
+    (unsafe (ptr.store (ptr.from_u64 u64 (ptr.to_u64 out_events)) base))
+    (let rem (if (ge cnt0 cur0) (sub cnt0 cur0) (const u64 0)))
+    (unsafe (ptr.store (ptr.from_u64 u64 (ptr.to_u64 out_count)) rem))
+    (return (const i64 0)))
 
   (fn anhttp1_stream_error_reason
     (params (parser i64) (out (rawptr-mut u8)) (cap u64) (out_len (rawptr-mut u64)))

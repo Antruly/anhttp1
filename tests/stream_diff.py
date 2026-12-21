@@ -111,6 +111,13 @@ def extra_records():
          b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\nNEXT"),
         ("trailer_empty", 0, 0, 0,
          CHUNK_PRE + b"5\r\nhello\r\n0\r\nX-Empty:\r\nX-T: 1\r\n\r\nNEXT"),
+        ("cl_then_connection", 0, 0, 0,
+         b"POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n"
+         b"Connection: keep-alive\r\n\r\nbody"),
+        ("cl_then_upgrade", 0, 0, 0,
+         b"POST /u HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n"
+         b"Upgrade: h2c\r\nConnection: Upgrade\r\n\r\nbody"),
+
         ("chunk_ext_quoted", 0, 0, 0,
          CHUNK_PRE + b'5;a="b\\"c";e=\r\nhello\r\n0\r\n\r\n'),
         ("lenient_lf_chunk", 0, 0, 256,

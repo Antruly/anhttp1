@@ -69,6 +69,8 @@ needseof_fn = decl("anhttp1_stream_message_needs_eof", u64, [i64])
 ev_count = decl("anhttp1_stream_event_count", u64, [i64])
 ev_cursor = decl("anhttp1_stream_event_cursor", u64, [i64])
 ev_next = decl("anhttp1_stream_event_next", i64, [i64, C.POINTER(Event)])
+ev_buf = decl("anhttp1_stream_event_buffer", i64,
+              [i64, C.POINTER(C.POINTER(Event)), C.POINTER(C.c_size_t)])
 error_reason = decl("anhttp1_stream_error_reason", i64, [i64, C.c_void_p, C.c_size_t, u64p])
 errno_name = decl("anhttp1_stream_errno_name", i64, [i64, C.c_void_p, C.c_size_t, u64p])
 method_name = decl("anhttp1_stream_method_name", i64, [u64, C.c_void_p, C.c_size_t, u64p])
@@ -363,6 +365,36 @@ reset_p(s)
 rc, _cons, _buf = feed_bytes(s, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
 evs = drain(s)
 check(rc == 0 and any(e[0] == EVT_MESSAGE_COMPLETE for e in evs), "reusable after reset")
+free_p(s)
+
+# ---- Batch borrowed event buffer API ----
+s = new_p(1)
+rc, _cons, _buf = feed_bytes(s, b"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nbody")
+evp = C.POINTER(Event)()
+evn = C.c_size_t(0)
+r = ev_buf(s, C.byref(evp), C.byref(evn))
+evs = []
+for i in range(evn.value):
+    e = evp[i]
+    data = C.string_at(e.data, e.len) if e.data and e.len else None
+    evs.append((e.type, e.flags, e.method, data, e.len, e.aux, e.aux2))
+ts = ev_types(evs)
+check(r == 0 and evn.value > 0 and ts[0] == EVT_MESSAGE_BEGIN and
+      EVT_BODY in ts and EVT_MESSAGE_COMPLETE in ts, "event_buffer returns all events")
+check(any(e[0] == EVT_HEADER_FIELD and e[3] == b"Host" for e in evs) and
+      any(e[0] == EVT_HEADER_VALUE and e[3] == b"a" for e in evs) and
+      any(e[0] == EVT_BODY and e[3] == b"body" for e in evs),
+      "event_buffer spans and body bytes")
+ev = Event()
+check(ev_next(s, C.byref(ev)) == 0, "event_next empty after event_buffer")
+r2 = ev_buf(s, C.byref(evp), C.byref(evn))
+check(r2 == 0 and evn.value == 0, "event_buffer empty after consuming")
+check(ev_buf(0, C.byref(evp), C.byref(evn)) == -1 and
+      ev_buf(s, None, C.byref(evn)) == -1, "event_buffer invalid arguments")
+check(finish(s) == 0, "finish after event_buffer")
+r3 = ev_buf(s, C.byref(evp), C.byref(evn))
+ftypes = [evp[i].type for i in range(evn.value)]
+check(r3 == 0 and EVT_FINISH in ftypes, "event_buffer returns finish events")
 free_p(s)
 
 # ---- Skip body, extension methods, CONNECT request flag, method setting ----

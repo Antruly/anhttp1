@@ -552,6 +552,18 @@ uint64_t anhttp1_stream_message_needs_eof(anhttp1_stream parser);
 uint64_t anhttp1_stream_event_count(anhttp1_stream parser);
 uint64_t anhttp1_stream_event_cursor(anhttp1_stream parser);
 int64_t anhttp1_stream_event_next(anhttp1_stream parser, anhttp1_event *out);
+/*
+ * Batch/borrowed event view. Resolves all unread queued events in place,
+ * advances the event cursor past them and writes the pointer to the first
+ * unread event and the number of unread events. The array and every data
+ * pointer in it are borrowed and remain valid until the next
+ * anhttp1_stream_feed(), _reset() or _free(). Returns ANHTTP1_OK (0) or -1
+ * for a bad handle/argument. After a successful call event_next returns 0
+ * until the next feed/finish appends events.
+ */
+int64_t anhttp1_stream_event_buffer(anhttp1_stream parser,
+                                    const anhttp1_event **out_events,
+                                    size_t *out_count);
 
 int64_t anhttp1_stream_error_reason(anhttp1_stream parser, uint8_t *out,
                                     size_t cap, size_t *out_len);
