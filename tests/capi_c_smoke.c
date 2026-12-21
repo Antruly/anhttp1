@@ -274,6 +274,155 @@ int main(void) {
     anhttp1_parser_free(0);
     anhttp1_parser_free(p);
 
+    /* Full streaming HTTP/1 parser C ABI. */
+    {
+        static const char sreq[] =
+            "POST /stream HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello";
+        anhttp1_stream sp = anhttp1_stream_new(ANHTTP1_STREAM_REQUEST);
+        CHECK(sp > 0, "stream new");
+        size_t consumed = 0;
+        int64_t rc = anhttp1_stream_feed(sp, (const uint8_t *)sreq, strlen(sreq), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_OK && consumed == strlen(sreq), "stream feed request");
+        anhttp1_event ev;
+        int saw_body = 0, saw_hc = 0, saw_mc = 0;
+        while (anhttp1_stream_event_next(sp, &ev) == 1) {
+            if (ev.type == ANHTTP1_EVT_BODY) {
+                saw_body = 1;
+                CHECK(ev.len == 5 && ev.data == (const uint8_t *)sreq + strlen(sreq) - 5 &&
+                          memcmp(ev.data, "hello", 5) == 0,
+                      "stream body borrowed span");
+            } else if (ev.type == ANHTTP1_EVT_HEADERS_COMPLETE) {
+                saw_hc = 1;
+                CHECK(ev.method == ANHTTP1_METHOD_POST &&
+                          (ev.flags & ANHTTP1_F_CONTENT_LENGTH) != 0 && ev.aux == 5,
+                      "stream headers_complete fields");
+                CHECK((unsigned)((ev.aux2 >> 8) & 0xff) == 1 &&
+                          (unsigned)(ev.aux2 & 0xff) == 1,
+                      "stream headers_complete version aux2");
+            } else if (ev.type == ANHTTP1_EVT_MESSAGE_COMPLETE) {
+                saw_mc = 1;
+            }
+        }
+        CHECK(saw_body && saw_hc && saw_mc, "stream event sequence");
+        CHECK(anhttp1_stream_method(sp) == ANHTTP1_METHOD_POST &&
+                  anhttp1_stream_http_major(sp) == 1 &&
+                  anhttp1_stream_http_minor(sp) == 1 &&
+                  anhttp1_stream_should_keep_alive(sp) == 1 &&
+                  anhttp1_stream_message_needs_eof(sp) == 0,
+              "stream scalar accessors");
+        CHECK(anhttp1_stream_event_next(sp, &ev) == 0, "stream events drained");
+
+        /* Chunked + trailer events and extension spans. */
+        anhttp1_stream_reset(sp);
+        static const char chreq[] =
+            "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "4;x=y\r\nabcd\r\n0\r\nX-T: 1\r\n\r\n";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)chreq, strlen(chreq), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_OK && consumed == strlen(chreq), "stream chunked feed");
+        int saw_ext = 0, saw_trailer = 0, saw_body2 = 0, saw_trailing = 0;
+        while (anhttp1_stream_event_next(sp, &ev) == 1) {
+            if (ev.type == ANHTTP1_EVT_CHUNK_EXTENSION_NAME && ev.len == 1 &&
+                memcmp(ev.data, "x", 1) == 0)
+                saw_ext = 1;
+            if (ev.type == ANHTTP1_EVT_TRAILER_FIELD && ev.len == 3 &&
+                memcmp(ev.data, "X-T", 3) == 0)
+                saw_trailer = 1;
+            if (ev.type == ANHTTP1_EVT_BODY && ev.len == 4 &&
+                memcmp(ev.data, "abcd", 4) == 0)
+                saw_body2 = 1;
+            if (ev.type == ANHTTP1_EVT_MESSAGE_COMPLETE && (ev.flags & ANHTTP1_F_TRAILING) != 0)
+                saw_trailing = 1;
+        }
+        CHECK(saw_ext && saw_trailer && saw_body2 && saw_trailing,
+              "stream chunked/trailer events");
+        anhttp1_stream_free(sp);
+
+        /* Upgrade pause, borrowed upgrade bytes, resume_after_upgrade. */
+        sp = anhttp1_stream_new(ANHTTP1_STREAM_RESPONSE);
+        static const char up[] =
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+            "Upgrade: websocket\r\n\r\nFRAME";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)up, strlen(up), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_PAUSED_UPGRADE &&
+                  anhttp1_stream_errno(sp) == ANHTTP1_ERRNO_PAUSED_UPGRADE &&
+                  anhttp1_stream_pause_kind(sp) == 2,
+              "stream upgrade pause");
+        int saw_up = 0;
+        while (anhttp1_stream_event_next(sp, &ev) == 1) {
+            if (ev.type == ANHTTP1_EVT_UPGRADE) {
+                saw_up = 1;
+                CHECK(ev.len == 5 && memcmp(ev.data, "FRAME", 5) == 0 && ev.aux == 1,
+                      "stream upgrade event borrowed bytes");
+            }
+        }
+        CHECK(saw_up, "stream upgrade event");
+        anhttp1_stream_resume_after_upgrade(sp);
+        CHECK(anhttp1_stream_errno(sp) == ANHTTP1_ERRNO_OK &&
+                  anhttp1_stream_pause_kind(sp) == 0,
+              "stream resume_after_upgrade");
+        static const char nextresp[] = "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)nextresp, strlen(nextresp), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_OK && consumed == strlen(nextresp),
+              "stream next message after upgrade");
+        anhttp1_stream_free(sp);
+
+        /* EOF body finish and partial-head finish error. */
+        sp = anhttp1_stream_new(ANHTTP1_STREAM_RESPONSE);
+        static const char eofm[] = "HTTP/1.0 200 OK\r\n\r\nbody";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)eofm, strlen(eofm), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_OK && anhttp1_stream_message_needs_eof(sp) == 1 &&
+                  anhttp1_stream_should_keep_alive(sp) == 0,
+              "stream EOF response state");
+        CHECK(anhttp1_stream_finish(sp) == 0, "stream finish EOF body");
+        int saw_end = 0;
+        while (anhttp1_stream_event_next(sp, &ev) == 1)
+            if (ev.type == ANHTTP1_EVT_MESSAGE_COMPLETE) saw_end = 1;
+        CHECK(saw_end, "stream finish message_complete");
+        anhttp1_stream_free(sp);
+        sp = anhttp1_stream_new(ANHTTP1_STREAM_REQUEST);
+        static const char partial[] = "GET / HTTP/1.1\r\nHost: a\r\n";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)partial, strlen(partial), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_OK && anhttp1_stream_finish(sp) == ANHTTP1_ERRNO_INVALID_EOF_STATE,
+              "stream finish partial returns 14");
+        anhttp1_stream_free(sp);
+
+        /* Limits, lenient setter and error metadata copy helpers. */
+        sp = anhttp1_stream_new(ANHTTP1_STREAM_REQUEST);
+        anhttp1_stream_set_limits(sp, 2, 0, 0, 0);
+        anhttp1_stream_set_lenient_mask(sp, ANHTTP1_LENIENT_HEADERS | ANHTTP1_LENIENT_VERSION);
+        CHECK(anhttp1_stream_get_lenient_mask(sp) ==
+                  (ANHTTP1_LENIENT_HEADERS | ANHTTP1_LENIENT_VERSION),
+              "stream lenient mask");
+        anhttp1_stream_set_lenient_headers(sp, false);
+        CHECK(anhttp1_stream_get_lenient_mask(sp) == ANHTTP1_LENIENT_VERSION,
+              "stream lenient setter clear");
+        static const char three[] = "GET / HTTP/1.1\r\nHost: a\r\nX: 1\r\nY: 2\r\n\r\n";
+        rc = anhttp1_stream_feed(sp, (const uint8_t *)three, strlen(three), &consumed);
+        CHECK(rc == ANHTTP1_STREAM_ERROR && anhttp1_stream_errno(sp) == ANHTTP1_ERRNO_LIMIT_HEADERS,
+              "stream header count limit 101");
+        uint8_t sbuf[64];
+        size_t sn = 0;
+        CHECK(anhttp1_stream_error_reason(sp, sbuf, sizeof(sbuf), &sn) == 0 &&
+                  sn > 0 && memcmp(sbuf, "header count", 12) == 0,
+              "stream error reason copy");
+        CHECK(anhttp1_stream_errno_name(ANHTTP1_ERRNO_INVALID_HEADER_TOKEN, sbuf,
+                                        sizeof(sbuf), &sn) == 0 &&
+                  sn == strlen("HPE_INVALID_HEADER_TOKEN") &&
+                  memcmp(sbuf, "HPE_INVALID_HEADER_TOKEN", sn) == 0,
+              "stream errno name copy");
+        CHECK(anhttp1_stream_method_name(ANHTTP1_METHOD_CONNECT, sbuf,
+                                         sizeof(sbuf), &sn) == 0 &&
+                  sn == 7 && memcmp(sbuf, "CONNECT", 7) == 0,
+              "stream method name copy");
+        CHECK(anhttp1_stream_errno_name(ANHTTP1_ERRNO_OK, sbuf, 2, &sn) ==
+                  ANHTTP1_ERR_BUFFER_TOO_SMALL,
+              "stream name copy buffer too small");
+        anhttp1_stream_free(sp);
+        sp = anhttp1_stream_new(ANHTTP1_STREAM_REQUEST);
+        CHECK(sp > 0, "stream new after free");
+        anhttp1_stream_free(sp);
+    }
+
     anhttp1_result_free(h);
     printf("capi_c_smoke: %d checks PASS\n", checks);
     return 0;

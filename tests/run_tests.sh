@@ -10,3 +10,9 @@ if [ -x build/llhttp_oracle ]; then
 else
   echo "llhttp_diff: skipped (oracle unavailable)"
 fi
+if [ -x build/llhttp_stream_oracle ] && [ -x build/stream_trace ]; then
+  python3 tests/stream_diff.py
+  python3 tests/stream_api.py
+else
+  echo "stream_diff: skipped (stream probes unavailable)"
+fi
