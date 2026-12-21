@@ -522,6 +522,21 @@ run_pair(0, 0, [b"GET / HTTP/1.1\r\nBad Header: x\r\n\r\n"])
 big = b"x" * 8192
 run_pair(0, 0, [b"POST /big HTTP/1.1\r\nHost: a\r\nContent-Length: 8192\r\n\r\n" + big[:2048],
                 big[2048:4096], big[4096:6144], big[6144:]])
+# Mixed-case Host is accepted by the inline word compare.
+run_pair(0, 0, [b"GET / HTTP/1.1\r\nhOsT: example.com\r\n\r\n"])
+# Head larger than the initial copy window, plus a header block whose event
+# count exceeds the default 512-event capacity (growth path).
+longval = b"v" * 300
+run_pair(0, 0, [b"GET /long HTTP/1.1\r\nHost: a\r\nX-Long: " + longval + b"\r\n\r\n"])
+many = b"GET /many HTTP/1.1\r\nHost: a\r\n" + b"".join(
+    b"X-H-%03d: v%03d\r\n" % (i, i) for i in range(140)) + b"\r\n"
+run_pair(0, 0, [many])
+s = new_p(1)
+rc, _cons, _buf = feed_bytes(s, b"GET / HTTP/1.1\r\nHOST: mixed.example\r\n\r\n")
+evs = drain(s)
+check(rc == 0 and any(e[0] == EVT_HEADERS_COMPLETE for e in evs),
+      "mixed-case Host accepted by strict stream path")
+free_p(s)
 
 print("stream_api: %d checks, %d failed" % (checks, fails))
 if fails:
