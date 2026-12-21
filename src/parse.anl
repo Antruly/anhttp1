@@ -1744,6 +1744,9 @@
     (params (ferr i64) (fl u64) (fclv u64) (minor u64))
     (ret frame_out)
     (effects)
+    (if (and (eq ferr (const i64 0)) (eq fl (const u64 9)))
+      (do (return (call make_frame_out (const i64 0) (const u64 1) fclv)))
+      (do))
     (let fclp (ne (band fl (const u64 1)) (const u64 0)))
     (let ftep (ne (band fl (const u64 2)) (const u64 0)))
     (let ftec (ne (band fl (const u64 4)) (const u64 0)))
@@ -1777,6 +1780,20 @@
     (params (ferr i64) (fl u64) (fclv u64) (minor u64) (status u64) (head bool) (connect bool))
     (ret frame_out)
     (effects)
+    (if
+      (and
+        (eq ferr (const i64 0))
+        (and
+          (eq (band fl (const u64 3)) (const u64 1))
+          (and
+            (not head)
+            (and
+              (not connect)
+              (and (ge status (const u64 200))
+                   (and (le status (const u64 299))
+                        (ne status (const u64 204))))))))
+      (do (return (call make_frame_out (const i64 0) (const u64 1) fclv)))
+      (do))
     (let fclp (ne (band fl (const u64 1)) (const u64 0)))
     (let ftep (ne (band fl (const u64 2)) (const u64 0)))
     (let ftec (ne (band fl (const u64 4)) (const u64 0)))
