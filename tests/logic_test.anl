@@ -21,6 +21,10 @@
     (only chunked_new chunked_keeping_trailers chunked_decode
           chunked_decode_at chunked_free chunked_in_data))
   (import "../src/sha256.anl" (only sha256_hex))
+  (import "../src/http1.anl"
+    (only http1_new http1_free http1_reset http1_feed_general
+          http1_set_lenient_mask http1_last_consumed http1_event_count
+          http1_event_get http1_event_buffer))
 
   (fn parse_req_err
     (params (s string) (h i64) (mx u64))
@@ -311,6 +315,55 @@
     (call assert_eq_string (call sha256_hex "hello world") "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
     (return (const unit)))
 
+
+  (fn test_direct_stream
+    (params)
+    (ret unit)
+    (effects alloc abort)
+    (let s "POST /direct HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc")
+    (let b (bytes.new (const u64 256)))
+    (let ap (bytes.append_str b s))
+    (drop ap)
+    (let st (call http1_new (const u64 1) (const bool false) (const bool false) (const bool false)))
+    (let addr (bytes.data_addr b))
+    (let raw1 (unsafe (ptr.from_u64 u8 addr)))
+    (let r (unsafe (call http1_feed_general st raw1 (str.len s))))
+    (call assert_eq_i64 r (const i64 0))
+    (call assert_eq_u64 (call http1_last_consumed st) (str.len s))
+    (let n (call http1_event_count st))
+    (call assert_true (gt n (const u64 0)))
+    (let saw_body (const bool false))
+    (let idx (const u64 0))
+    (while (lt idx n)
+      (do
+        (let ev (call http1_event_get st idx))
+        (if (eq (get ev etype) (const u64 12))
+          (do
+            (call assert_eq_u64 (get ev len) (const u64 3))
+            (set saw_body (const bool true)))
+          (do))
+        (drop ev)
+        (set idx (add idx (const u64 1)))))
+    (call assert_true saw_body)
+    (let ebuf (unsafe (call http1_event_buffer st)))
+    (call assert_true (ne ebuf (const u64 0)))
+    (call http1_reset st)
+    (call assert_eq_u64 (call http1_event_count st) (const u64 0))
+    ;; Direct lenient chunked path with extension and LF-only chunk line.
+    (let s2 "POST /l HTTP/1.1\r\nHost: a\r\nTransfer-Encoding : chunked\r\nX-F: a\r\n b\r\n\r\n5 ;a=b\nhello\r\n0\n\n")
+    (let b2 (bytes.new (const u64 256)))
+    (let ap2 (bytes.append_str b2 s2))
+    (drop ap2)
+    (call http1_set_lenient_mask st (const u64 833))
+    (let raw2 (unsafe (ptr.from_u64 u8 (bytes.data_addr b2))))
+    (let r2 (unsafe (call http1_feed_general st raw2 (str.len s2))))
+    (call assert_eq_i64 r2 (const i64 0))
+    (call assert_true (gt (call http1_event_count st) (const u64 10)))
+    (call http1_free st)
+    (bytes.free b)
+    (bytes.free b2)
+    (return (const unit)))
+
   (fn main
     (params)
     (ret u32)
@@ -324,6 +377,7 @@
     (call test_chunk_split)
     (call test_chunk_trailers)
     (call test_sha256)
+    (call test_direct_stream)
     (vec.free_u32 h)
     (println "logic_test: ok")
     (return (const u32 0))))

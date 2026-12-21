@@ -462,6 +462,67 @@ set_headers(s, False)
 check((get_lenient_mask(s) & 0x1) == 0, "lenient bool setter clears bit")
 free_p(s)
 
+# ---- Batch event_buffer vs per-event poll equivalence (direct event flow) ----
+def drain_batch(s):
+    evp = C.POINTER(Event)()
+    evn = C.c_size_t(0)
+    r = ev_buf(s, C.byref(evp), C.byref(evn))
+    check(r == 0, "batch drain returns 0")
+    out = []
+    for i in range(evn.value):
+        e = evp[i]
+        data = None
+        if e.data and e.len:
+            data = C.string_at(e.data, e.len)
+        elif e.data and e.len == 0:
+            data = b""
+        out.append((e.type, e.flags, e.method, data, e.len, e.aux, e.aux2))
+    return out
+
+def run_pair(tag, mask, feeds):
+    a = new_p(tag)
+    b = new_p(tag)
+    if mask:
+        set_lenient_mask(a, mask)
+        set_lenient_mask(b, mask)
+    ea = []
+    eb = []
+    for chunk in feeds:
+        buf = C.create_string_buffer(chunk, len(chunk))
+        cons = C.c_uint64(0)
+        ra = feed(a, buf, len(chunk), C.byref(cons))
+        ea.extend([e[:7] for e in drain(a)])
+        buf2 = C.create_string_buffer(chunk, len(chunk))
+        cons2 = C.c_uint64(0)
+        rb = feed(b, buf2, len(chunk), C.byref(cons2))
+        eb.extend(drain_batch(b))
+        check(ra == rb and cons.value == cons2.value, "batch/poll feed status and consumed match")
+    fina = finish(a)
+    finb = finish(b)
+    ea.extend([e[:7] for e in drain(a)])
+    eb.extend(drain_batch(b))
+    check(fina == finb, "batch/poll finish match")
+    check(ea == eb, "batch/poll event flow identical")
+    check(ev_count(a) == ev_count(b) and ev_cursor(a) == ev_cursor(b),
+          "batch/poll event counters match")
+    evp = C.POINTER(Event)()
+    evn = C.c_size_t(0)
+    check(ev_buf(b, C.byref(evp), C.byref(evn)) == 0 and evn.value == 0,
+          "batch buffer empty on second call")
+    free_p(a)
+    free_p(b)
+
+run_pair(0, 0, [b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"])
+run_pair(0, 0, [b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9\r\n\r\n", b"hello", b"world"])
+run_pair(0, 0, [b"POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\nX-T: 1\r\n\r\n"])
+run_pair(0, 0x541, [b"POST /lenient HTTP/1.1\r\nHost: a\r\nTransfer-Encoding : chunked\r\nX-Fold: a\r\n b\r\n\r\n5 ;a=b\nhello\r\n0\n\n"])
+run_pair(0, 0, [b"GET /a HTTP/1.1\r\nHost: a\r\n\r\nGET /b HTTP/1.1\r\nHost: b\r\n\r\n"])
+run_pair(0, 0, [b"GET /ws HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nFRAME"])
+run_pair(0, 0, [b"GET / HTTP/1.1\r\nBad Header: x\r\n\r\n"])
+big = b"x" * 8192
+run_pair(0, 0, [b"POST /big HTTP/1.1\r\nHost: a\r\nContent-Length: 8192\r\n\r\n" + big[:2048],
+                big[2048:4096], big[4096:6144], big[6144:]])
+
 print("stream_api: %d checks, %d failed" % (checks, fails))
 if fails:
     sys.exit(1)
