@@ -28,16 +28,18 @@ make lib ANLANGC=/path/to/anlangc ANLANG_STD=/path/to/std
 make capi-test CC=clang
 ```
 
-`make lib` runs `anlangc build --shared src/capi.anl -o build/libanhttp1.so`
-with the toolchain's default CPU profile. `ldd build/libanhttp1.so` depends
-only on `libc.so.6` (the AnLang runtime is linked statically). Link from C:
+`make lib` runs `anlangc build --cpu $(CPU) --shared src/capi.anl -o
+build/libanhttp1.so`. `CPU` defaults to `native` (matching `make build`); pass
+`make lib CPU=baseline` for a portable baseline compile. `ldd
+build/libanhttp1.so` depends only on `libc.so.6` (the AnLang runtime is linked
+statically). Link from C:
 
 ```sh
 cc -std=c11 -Iinclude app.c -Lbuild -lanhttp1 -Wl,-rpath,'$ORIGIN' -o app
 ```
 
 From Python use `ctypes.CDLL("build/libanhttp1.so")`; from C++ include
-`anhttp1.h` (it has `extern "C"` guards). All 28 exported symbols have the
+`anhttp1.h` (it has `extern "C"` guards). All 56 exported symbols have the
 `anhttp1_` prefix:
 
 ```text
@@ -50,6 +52,16 @@ anhttp1_result_body_kind, body_len, header_count
 anhttp1_result_method, target, reason
 anhttp1_result_header_name, header_value
 anhttp1_error_name
+anhttp1_parser_new, anhttp1_parser_free, anhttp1_parser_reset
+anhttp1_parser_parse_request, anhttp1_parser_parse_response
+anhttp1_parser_info, anhttp1_parser_parse_request_info
+anhttp1_parser_parse_response_info
+anhttp1_parser_status, anhttp1_parser_err
+anhttp1_parser_method_off/len, target_off/len, reason_off/len
+anhttp1_parser_minor_version, http_status, head_len, body_off
+anhttp1_parser_body_kind, body_len, header_count
+anhttp1_parser_method, target, reason
+anhttp1_parser_header_name, header_value
 anhttp1_chunked_decode, anhttp1_chunked_new, anhttp1_chunked_feed
 anhttp1_chunked_free
 ```
@@ -84,10 +96,138 @@ multiple threads.
 - Arbitrary positive integer handles are not validated; passing a non-handle
   or a freed handle is undefined behavior.
 
-The input copy is the main cost of the C ABI compared with the zero-copy
-AnLang API: every parse allocates and copies `len` bytes, a header span
-vector and the result carrier, and `anhttp1_result_free` releases them. A
-future zero-copy variant would need explicit input pinning/lifetime rules.
+The one-shot `anhttp1_parse_request` / `anhttp1_parse_response` path copies
+the entire input and allocates a header span vector and a result carrier on
+every call; `anhttp1_result_free` releases them. It remains available for
+compatibility and callers that need independently owned results.
+
+The reusable `anhttp1_parser` context avoids the per-call allocations: it
+owns one private input byte buffer and one header span table. Each parse copies
+the bytes needed for the head into that buffer and overwrites the stored result
+in place. Because the parser is head-only, inputs larger than 4 KiB start with
+a 512-byte prefix copy; if that prefix already contains a complete validated
+head, trailing body bytes are not copied. If the head is not complete (or the
+prefix yields an error), the remaining bytes are appended and the parse is
+repeated on the full input. Every result offset/header span refers to the
+original input layout, and every byte they address is held in the context's
+private copy. The caller's buffer is never retained and can be reused or freed
+immediately after the call returns.
+
+The AnLang toolchain snapshot has no raw-string borrow/view primitive, so a
+source-buffer zero-copy C ABI cannot be built safely; the reusable context's
+head copy is the zero-allocation-per-parse replacement. Steady-state parses
+perform no heap allocations (verified by a 50,000-iteration RSS check in
+`tests/capi_smoke.py`); the context starts with a 4 KiB input buffer and a
+128-entry header span table and grows them once if a larger message needs it.
+A context costs roughly 5 KiB plus any growth.
+
+## Reusable parser context
+
+```c
+typedef int64_t anhttp1_parser;
+
+anhttp1_parser anhttp1_parser_new(void);
+void anhttp1_parser_free(anhttp1_parser parser);
+void anhttp1_parser_reset(anhttp1_parser parser);
+
+int64_t anhttp1_parser_parse_request(anhttp1_parser parser,
+                                     const uint8_t *data, size_t len,
+                                     uint64_t max_headers);
+int64_t anhttp1_parser_parse_response(anhttp1_parser parser,
+                                      const uint8_t *data, size_t len,
+                                      uint64_t max_headers,
+                                      bool head_request, bool connect_request);
+
+typedef struct anhttp1_result_info {
+    int64_t status;
+    int64_t err;
+    uint64_t method_off;
+    uint64_t method_len;
+    uint64_t target_off;
+    uint64_t target_len;
+    uint64_t reason_off;
+    uint64_t reason_len;
+    uint64_t minor_version;
+    uint64_t http_status;
+    uint64_t head_len;
+    uint64_t body_kind;
+    uint64_t body_len;
+    uint64_t header_count;
+    uint64_t body_off;
+} anhttp1_result_info;
+
+int64_t anhttp1_parser_info(anhttp1_parser parser, anhttp1_result_info *out);
+int64_t anhttp1_parser_parse_request_info(anhttp1_parser parser,
+                                          const uint8_t *data, size_t len,
+                                          uint64_t max_headers,
+                                          anhttp1_result_info *out);
+int64_t anhttp1_parser_parse_response_info(anhttp1_parser parser,
+                                           const uint8_t *data, size_t len,
+                                           uint64_t max_headers,
+                                           bool head_request, bool connect_request,
+                                           anhttp1_result_info *out);
+```
+
+`anhttp1_parser_new()` returns a parser handle (`> 0`) or `0` on allocation
+failure. `anhttp1_parser_free()` releases the context and its private buffers
+(`parser <= 0` is a no-op). `anhttp1_parser_reset()` discards the stored result
+(status becomes PARTIAL and all fields become 0) while keeping the allocated
+input buffer and header table, so the next parse allocates nothing.
+
+`anhttp1_parser_parse_request()` / `_parse_response()` return `ANHTTP1_OK`
+(0) whenever the head parse completed — the stored result may still be
+`ANHTTP1_STATUS_PARTIAL` or `ANHTTP1_STATUS_ERROR`; inspect the accessors.
+They return `ANHTTP1_ERR_INVALID_ARGUMENT` (-1) for a non-positive parser
+handle, `data == NULL` with `len > 0`, `len > 1 << 48`, or a corrupted
+context magic, and `ANHTTP1_ERR_NO_MEMORY` (-2) if the private input buffer
+cannot grow. On a negative return the stored result is cleared. `data == NULL`
+with `len == 0` is valid and yields PARTIAL.
+
+The stored result and its offsets/header spans remain valid until the next
+parse, `anhttp1_parser_reset()` or `anhttp1_parser_free()` on that context.
+Because the parser copies the head bytes, the caller's input buffer may be
+mutated or freed immediately after the call; offsets remain relative to
+offset 0 of the buffer passed to parse.
+
+`anhttp1_parser_info()` copies the scalar result fields into `*out` in one
+call; `anhttp1_parser_parse_request_info()` / `_parse_response_info()` combine
+the parse and snapshot copy. They return the same codes as the parse functions
+and leave `*out` untouched on a negative return. `out` must be non-NULL. The
+result-info struct is layout-compatible with the fields listed below and
+contains the same values as the individual scalar accessors (including derived
+`body_off`).
+
+Scalar and copy accessors for the context mirror the result accessors:
+
+```c
+int64_t anhttp1_parser_status(anhttp1_parser parser);
+int64_t anhttp1_parser_err(anhttp1_parser parser);
+uint64_t anhttp1_parser_method_off(anhttp1_parser parser);
+/* ... method_len, target_off/len, reason_off/len, minor_version,
+ * http_status, head_len, body_off, body_kind, body_len, header_count ... */
+int64_t anhttp1_parser_method(anhttp1_parser parser, uint8_t *out,
+                              size_t cap, size_t *out_len);
+int64_t anhttp1_parser_target(anhttp1_parser parser, uint8_t *out,
+                              size_t cap, size_t *out_len);
+int64_t anhttp1_parser_reason(anhttp1_parser parser, uint8_t *out,
+                              size_t cap, size_t *out_len);
+int64_t anhttp1_parser_header_name(anhttp1_parser parser, size_t idx,
+                                   uint8_t *out, size_t cap, size_t *out_len);
+int64_t anhttp1_parser_header_value(anhttp1_parser parser, size_t idx,
+                                    uint8_t *out, size_t cap, size_t *out_len);
+```
+
+Invalid handles (`<= 0`) return `-1` for signed status/err and `0` for
+unsigned accessors; copy accessors return `ANHTTP1_ERR_INVALID_ARGUMENT` (or
+`ANHTTP1_ERR_NO_HEADER` when `idx >= header_count`, including after reset or a
+PARTIAL/ERROR result). Copy accessors follow the same two-phase caller-buffer
+contract as the one-shot copy accessors below (size query, `BUFFER_TOO_SMALL`,
+optional trailing NUL, header OWS trimming, wire order).
+
+Threading: a parser context is a single-threaded object like the result and
+decoder handles. Do not share one context across threads; the AnLang runtime's
+allocation state still requires external synchronization or per-thread runtime
+isolation as described under “Threading and runtime isolation.”
 
 ## Status, error and framing constants
 
@@ -307,14 +447,26 @@ State and buffer rules:
 
 The current AnLang parser exposes only a head parse and a separate chunked
 decoder, so a C++ adapter replacing llhttp cannot treat a COMPLETE parse
-result as a complete HTTP message. Important points:
+result as a complete HTTP message. A libuvcpp-style adapter should keep one
+`anhttp1_parser` context per connection, call
+`anhttp1_parser_parse_request_info` / `_parse_response_info` on the
+accumulated head buffer to read scalar fields in one call, and iterate headers
+with `anhttp1_parser_header_name` / `_header_value`; the context is reset or
+reused implicitly by the next parse and freed with the connection. Important
+points:
 
 - **Accumulation:** append socket bytes to a caller buffer and call
-  `anhttp1_parse_request`/`_response`. Re-parse while `status ==
-  ANHTTP1_STATUS_PARTIAL`. On `ERROR`, report `err` and close/reject. Because
-  the parser copies the input, the C++ buffer can be reused immediately after
-  the call returns; result offsets refer to the copied input and are still
-  comparable to the original buffer's offsets.
+  `anhttp1_parser_parse_request`/`_parse_response` on a per-connection
+  `anhttp1_parser` context (or the one-shot API for single messages). Re-parse
+  while `status == ANHTTP1_STATUS_PARTIAL`. On `ERROR`, report `err` and
+  close/reject. Because the parser copies the needed head bytes into private
+  storage, the C++ buffer can be reused immediately after the call returns;
+  result offsets refer to offset 0 of the buffer passed to parse and remain
+  comparable to the original buffer's offsets. The reusable context performs
+  no per-parse allocation in steady state; use `anhttp1_parser_info` or
+  `anhttp1_parser_parse_*_info` when all scalar fields are needed in one call,
+  and `anhttp1_parser_reset()` between messages when discarding the result
+  before reusing the context.
 - **Head-only completion:** once the head is complete, `status == COMPLETE`
   and `err == 0` even if the body is still arriving. Use `head_len` as the
   head end and `body_off` as the body start (`body_off == head_len`).
@@ -358,8 +510,14 @@ result as a complete HTTP message. Important points:
 - **No incremental parse state:** unlike llhttp's parser object, anhttp1
   reparses the accumulated head buffer on each call. `parse_request_with`'s
   `last_len` resume hint is not exposed in this C ABI; for large slow headers
-  this is O(head bytes) per feed. The C ABI does provide incremental chunked
-  decoder state.
+  this is O(head bytes) per feed. The reusable context removes the per-call
+  allocation and result-carrier cost, but still reparses the accumulated head;
+  the C ABI does provide incremental chunked decoder state.
+- **Zero-copy / borrow API:** the toolchain snapshot exposes no raw-string
+  borrow primitive, so the C ABI does not return pointers into caller memory.
+  The reusable context copies the head bytes into its own buffer and returns
+  results until the next parse/reset/free; the one-shot API owns a full input
+  copy until `anhttp1_result_free`.
 
 ## Threading and runtime isolation
 
@@ -377,54 +535,109 @@ in the target process.
 
 ## Microbenchmark (not an HttpArena result)
 
-`make bench-capi` builds `tests/bench/bench_capi.c` and runs
-`tests/bench/bench_capi.py` over the request/response entries of the shared
-`tests/bench/messages.bin` (`minimal_get`, `browser_req`, `big_100_headers`,
-`post_cl`, `chunked_req`, `response_reason`).
+`make bench-capi` builds `tests/bench/bench_capi.c` and
+`tests/bench/bench_capi_direct.anl` and runs `tests/bench/bench_capi.py` over
+the request/response entries of the shared `tests/bench/messages.bin`
+(`minimal_get`, `browser_req`, `big_100_headers`, `post_cl`, `chunked_req`,
+`response_reason`). The message bytes, llhttp callbacks/settings, iteration
+counts and timing loop are unchanged from the earlier C ABI run; only new
+anhttp1 API modes and the direct parse harness were added.
 
 Measured operations (same message bytes, pinned to core 0):
 
-- `anhttp1`: `anhttp1_parse_request`/`_response` + scalar accessors + free.
-  This includes the C ABI's internal input copy, header span vector and
+- `anhttp1` (old): one-shot `anhttp1_parse_request`/`_response` + scalar
+  accessors + free. Includes per-call input copy, header span vector and
   result carrier allocation/free.
+- `anhttp1_parser` (new, accessor style): reusable `anhttp1_parser` created
+  once outside the timed loop; each iteration copies the head bytes into its
+  reusable buffer, parses and reads scalar fields through the parser
+  accessors (no free per iteration).
+- `anhttp1_parser_info` (new, result-info style): same reusable context but
+  one `anhttp1_parser_parse_*_info` call fills `anhttp1_result_info` (no
+  per-field accessor calls).
+- `anhttp1_direct`: direct AnLang `parse_request`/`parse_response` over a
+  reusable header `std.vec` and string view (no C ABI copy or result handle),
+  measured by `tests/bench/bench_capi_direct.anl` with the same bundle,
+  iteration counts and process-level timing as `bench_capi.c`.
 - `llhttp`: `llhttp_init` + `llhttp_execute` with callbacks, stopped in
   `on_headers_complete` (`HPE_PAUSED`) so both sides parse the head only.
 - `llhttp_copy`: a `memcpy` into a work buffer followed by the same llhttp
   parse, so the llhttp side also pays an input copy.
 
-Build flags: `clang -O3 -g` for the harness and llhttp sources (llhttp 9.5.0
-from `LLHTTP_DIR`); `build/libanhttp1.so` built by `make lib`
-(`anlangc build --shared`, default CPU profile). Ir is Callgrind Ir collected
-with `--collect-atstart=no --toggle-collect=<measured helper>` for
-`--iters 1` after priming (one parse outside the measured helper).
+Build flags: the harness and llhttp sources are built by `make bench-capi`
+with the Makefile default `cc -O3 -g` (gcc 13.3.0 on the recorded host;
+`CC=clang` selects clang); `build/libanhttp1.so` is built by `make lib` with
+`CPU ?= native` (`anlangc build --cpu native --shared`);
+`build/bench_capi_direct` is built by `anlangc build --cpu native`. Ir is
+Callgrind Ir collected with `LD_BIND_NOW=1 --collect-atstart=no
+--toggle-collect=<measured helper/run_parse>` for `--iters 1 --warmup 0` after
+priming the context/capacity outside the measured helper.
 
-9-round run (median ns/op, one sample per round; shared host, so absolute
-nanoseconds vary — treat Ir and ratios as the stable comparison):
+Final run: `PASSES=3 ROUNDS=9`, 27 samples per tool/message, `taskset -c 0`
+(shared host; absolute nanoseconds vary, ratios and Ir are the stable
+comparison). The median / min are ns per operation; ratios are
+`llhttp / anhttp1` (larger is faster for anhttp1). `llhttp+copy` is the
+llhttp column that also pays an input copy.
 
-| message | bytes | anhttp1 ns/op | llhttp ns/op | llhttp+copy ns/op | llhttp/anhttp1 | llhttp_copy/anhttp1 | anhttp1 Ir | llhttp Ir | llhttp_copy Ir |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| minimal_get | 37 | 229.5 | 150.2 | 174.0 | 0.65x | 0.76x | 2040 | 902 | 922 |
-| browser_req | 1245 | 1565.6 | 1899.0 | 1943.7 | 1.21x | 1.24x | 13227 | 11521 | 11678 |
-| big_100_headers | 7572 | 9135.7 | 12302.5 | 12666.5 | 1.35x | 1.39x | 73517 | 64060 | 64817 |
-| post_cl | 1205 | 787.4 | 432.8 | 520.9 | 0.55x | 0.66x | 5888 | 3156 | 3313 |
-| chunked_req | 4404 | 871.2 | 421.2 | 540.2 | 0.48x | 0.62x | 6194 | 3118 | 3575 |
-| response_reason | 440 | 1091.4 | 1028.6 | 962.5 | 0.94x | 0.88x | 9605 | 5740 | 5825 |
+| message | bytes | anhttp1 old ns | anhttp1_parser ns | anhttp1_parser_info ns | anhttp1_direct ns | llhttp ns | llhttp+copy ns |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| minimal_get | 37 | 127.8 / 109.3 | 41.3 / 34.5 | 39.0 / 33.5 | 15.3 / 13.1 | 109.4 / 96.0 | 110.3 / 94.4 |
+| browser_req | 1245 | 321.8 / 270.0 | 232.4 / 206.0 | 235.0 / 206.9 | 171.9 / 149.3 | 1139.1 / 982.6 | 1166.8 / 1019.5 |
+| big_100_headers | 7572 | 1249.5 / 1109.4 | 1390.5 / 1203.8 | 1384.1 / 1214.7 | 998.4 / 882.6 | 7939.1 / 6880.9 | 8012.3 / 7111.7 |
+| post_cl | 1205 | 198.4 / 173.5 | 101.0 / 89.2 | 97.2 / 85.7 | 55.7 / 48.2 | 331.8 / 297.1 | 348.9 / 298.0 |
+| chunked_req | 4404 | 245.4 / 207.2 | 102.1 / 90.6 | 100.2 / 83.7 | 54.3 / 46.3 | 317.2 / 277.5 | 378.2 / 325.3 |
+| response_reason | 440 | 218.9 / 194.8 | 147.7 / 127.1 | 146.2 / 125.2 | 103.7 / 88.8 | 601.5 / 517.5 | 598.8 / 519.9 |
 
-Ratios are `llhttp / anhttp1` (values below 1x mean anhttp1 is slower). These
-numbers are C-to-library microbenchmarks with a fresh parse + free per
+Speedups computed from medians:
+
+| message | old vs llhttp | old vs llhttp+copy | new(acc) vs llhttp | new(acc) vs llhttp+copy | new(info) vs llhttp | new(info) vs llhttp+copy | direct vs llhttp | direct vs llhttp+copy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| minimal_get | 0.86x | 0.86x | 2.65x | 2.67x | 2.81x | 2.83x | 7.15x | 7.20x |
+| browser_req | 3.54x | 3.63x | 4.90x | 5.02x | 4.85x | 4.97x | 6.63x | 6.79x |
+| big_100_headers | 6.35x | 6.41x | 5.71x | 5.76x | 5.74x | 5.79x | 7.95x | 8.03x |
+| post_cl | 1.67x | 1.76x | 3.29x | 3.46x | 3.41x | 3.59x | 5.96x | 6.27x |
+| chunked_req | 1.29x | 1.54x | 3.11x | 3.70x | 3.16x | 3.77x | 5.85x | 6.97x |
+| response_reason | 2.75x | 2.74x | 4.07x | 4.06x | 4.11x | 4.10x | 5.80x | 5.77x |
+
+Callgrind Ir per operation (one toggle-collected parse per run, `LD_BIND_NOW=1`):
+
+| message | anhttp1 old Ir | anhttp1_parser Ir | anhttp1_parser_info Ir | anhttp1_direct Ir | llhttp Ir | llhttp+copy Ir | new(info) Ir ratio vs llhttp | direct Ir ratio vs llhttp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| minimal_get | 1436 | 452 | 442 | 215 | 902 | 922 | 2.04x | 4.20x |
+| browser_req | 2979 | 1883 | 1867 | 1280 | 11521 | 11678 | 6.17x | 9.00x |
+| big_100_headers | 9039 | 11741 | 12328 | 6607 | 64060 | 64817 | 5.20x | 9.70x |
+| post_cl | 2163 | 997 | 974 | 536 | 3156 | 3313 | 3.24x | 5.89x |
+| chunked_req | 2478 | 858 | 842 | 520 | 3118 | 3575 | 3.70x | 6.00x |
+| response_reason | 2154 | 1206 | 1163 | 822 | 5740 | 5825 | 4.94x | 6.98x |
+
+Summary of the hard target (new C ABI and direct parse layer vs llhttp with
+and without copy, median ratios): **PASS on all 6 messages** — new accessor
+style 2.65x–5.71x, new result-info style 2.81x–5.74x, direct AnLang parse
+5.80x–7.95x against no-copy llhttp (and 5.77x–8.03x against llhttp+copy).
+Ir ratios also pass: new(info) 2.04x–6.17x, direct 4.20x–9.70x. The old
+one-shot API is still allocation/ownership-bound and is slower than llhttp on
+`minimal_get` (0.86x), `post_cl` (1.67x) and `chunked_req` (1.29x); it is kept
+for compatibility and consumers needing independently owned result handles
+should use the reusable context (or one-shot only for occasional parses).
+
+These numbers are C-to-library microbenchmarks with a fresh call per
 operation; they are not HttpArena end-to-end throughput or latency results.
 The head-only pause means llhttp does not parse `post_cl` or `chunked_req`
-bodies here (matching anhttp1's head-only parse entry points), and llhttp
-body/chunk callbacks are not exercised. Callgrind Ir includes the C ABI input
-copy and allocator traffic; the underlying AnLang parser itself is faster
-without the per-call copy/allocation (see `docs/BENCHMARKS.md`).
+bodies here (matching anhttp1's head-only parse entry points); the reusable
+context likewise copies only the head prefix once complete, while the old
+one-shot path copies the full input. Callgrind Ir includes the C ABI head
+copy, result stores and accessor/free work as applicable. The numbers above are
+for the default `--cpu native` library; `CPU=baseline` builds scalarize the
+SIMD header classifier and are not claimed to meet the ≥2× target.
 
 ## Limitations and not verified
 
 - Only Linux ELF x86-64 is built by `anlangc build --shared`; Windows/macOS
   support depends on the toolchain.
 - Inputs are copied; the C ABI does not expose zero-copy spans into caller
-  memory. Results own their copy until `anhttp1_result_free`.
+  memory (the toolchain has no raw-string borrow primitive). One-shot results
+  own a full input copy until `anhttp1_result_free`; the reusable context owns
+  the copied head bytes until the next parse, reset or free.
 - The parse API is head-only and exposes no streaming head parser state,
   total-consumed field, or body buffer API. Chunked decoding is streamable
   through the decoder handle; Content-Length/close bodies are left to the
@@ -432,8 +645,13 @@ without the per-call copy/allocation (see `docs/BENCHMARKS.md`).
 - Parse functions return 0 for invalid arguments/allocation failure only;
   parse errors return a result handle with `status == ERROR`.
 - Arbitrary/reused handles are not validated; calling with a corrupted or
-  freed handle is undefined behavior. `data`/`out` pointers must be valid for
-  the lengths passed.
+  freed handle is undefined behavior (non-positive handles return the sentinel
+  errors described above). `data`/`out` pointers must be valid for the lengths
+  passed.
+- The one-shot API remains allocation-bound for small messages and does not
+  meet the ≥2× llhttp target by itself; the reusable parser context is the
+  optimized C ABI path. The portable `CPU=baseline` library build is not
+  covered by the native benchmark numbers.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is
   documented but not covered by the test suite. The ctypes and C smoke tests
   run single-threaded.

@@ -9,8 +9,21 @@ Entries are generated from conventional commit subjects.
 
 ### Added
 
+- C ABI reusable parser context (`anhttp1_parser_new`/`_free`/`_reset`,
+  `anhttp1_parser_parse_request`/`_parse_response`, scalar/caller-buffer
+  accessors, and `anhttp1_parser_info`/`_parse_*_info` result-info snapshot
+  helpers) with a private reusable input buffer and header span table. The
+  context copies the bytes needed for the head (all bytes addressed by the
+  result) and does not retain the caller buffer; steady-state parses do not
+  allocate. The C ABI now exports 56 `anhttp1_` symbols; `make lib` honors
+  `CPU` (default `native`). The C ABI microbenchmark adds reusable-context,
+  result-info and direct AnLang parse columns with min/median and Callgrind Ir;
+  `anhttp1_parser` is ≥2.65× faster than llhttp (no-copy) and ≥2.67× faster
+  than llhttp+copy on all benchmark messages (result-info API ≥2.81×/≥2.83×),
+  and direct AnLang parsing is ≥5.80× faster than llhttp (see
+  `docs/C_API.md`).
 - C ABI shared library (`make lib` -> `build/libanhttp1.so`;
-  `include/anhttp1.h`, `src/capi.anl`) exporting 28 `anhttp1_` symbols:
+  `include/anhttp1.h`, `src/capi.anl`) exporting 56 `anhttp1_` symbols:
   opaque `anhttp1_parse_request` / `anhttp1_parse_response` result handles with
   scalar and caller-buffer method/target/reason/header accessors (two-phase
   size query, optional NUL), parse error names, one-shot

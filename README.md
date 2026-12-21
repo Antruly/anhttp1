@@ -217,14 +217,18 @@ Two supported approaches:
 
 ### C ABI shared library
 
-`make lib` builds `build/libanhttp1.so` with `anlangc build --shared`. The
-wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 28 `anhttp1_`
-symbols: opaque result handles from `anhttp1_parse_request` /
-`anhttp1_parse_response`, scalar and caller-buffer accessors for method,
-target, reason and header spans (two-phase size query, optional NUL), parse
-error names, one-shot `anhttp1_chunked_decode`, and an incremental
-`anhttp1_chunked_new` / `_feed` / `_free` decoder. Input buffers are copied
-into the result handle; outputs go to caller buffers. The parser remains
+`make lib` builds `build/libanhttp1.so` with `anlangc build --cpu $(CPU)
+--shared` (`CPU ?= native`; pass `CPU=baseline` for a portable build). The
+wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 56 `anhttp1_`
+symbols: the compatibility one-shot `anhttp1_parse_request` /
+`anhttp1_parse_response` result handles with scalar and caller-buffer
+accessors; a lower-overhead reusable `anhttp1_parser_new` / `_free` / `_reset`
+context with `anhttp1_parser_parse_request` / `_parse_response`, scalar and
+caller-buffer accessors, and `anhttp1_parser_info` / `_parse_*_info` scalar
+snapshot helpers; parse error names; one-shot `anhttp1_chunked_decode`; and an
+incremental `anhttp1_chunked_new` / `_feed` / `_free` decoder. Inputs are
+copied into owned storage (the reusable context copies the head bytes and
+retains no caller buffer); outputs go to caller buffers. The parser remains
 head-only: a complete result means the message head is complete, not that the
 body is present or valid — streaming adapters must handle Content-Length,
 chunked and close-delimited bodies separately. See

@@ -199,14 +199,17 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 
 ### C ABI 共享库
 
-`make lib` 使用 `anlangc build --shared` 构建 `build/libanhttp1.so`；
-`src/capi.anl`（`(module anhttp1.capi)`）导出 28 个 `anhttp1_` 符号：
-`anhttp1_parse_request` / `anhttp1_parse_response` 返回不透明 result 句柄，
-提供 method/target/reason 与 header span 的标量/调用方缓冲访问器（两段式
-size query、可选 NUL）、解析错误文本、一次性 `anhttp1_chunked_decode`，以及
-增量 `anhttp1_chunked_new` / `_feed` / `_free` 解码器。输入会复制到 result
-句柄内部，输出只写入调用方缓冲。解析器仍只解析消息头：`complete` 表示头部
-完整，不表示 body 已到达或有效；流式适配层需按 body kind 另行处理
+`make lib` 使用 `anlangc build --cpu $(CPU) --shared` 构建
+`build/libanhttp1.so`（`CPU ?= native`；可传 `CPU=baseline` 构建可移植版本）。
+`src/capi.anl`（`(module anhttp1.capi)`）导出 56 个 `anhttp1_` 符号：兼容的
+一次性 `anhttp1_parse_request` / `anhttp1_parse_response` result 句柄及其
+标量/调用方缓冲访问器；低开销可复用 `anhttp1_parser_new` / `_free` / `_reset`
+上下文及 `anhttp1_parser_parse_request` / `_parse_response`、访问器与
+`anhttp1_parser_info` / `_parse_*_info` 标量快照接口；解析错误文本；一次性
+`anhttp1_chunked_decode`；以及增量 `anhttp1_chunked_new` / `_feed` / `_free`
+解码器。输入会复制到自有存储（可复用上下文只复制头部字节所需的输入，不保留
+调用方缓冲），输出只写入调用方缓冲。解析器仍只解析消息头：`complete` 表示
+头部完整，不表示 body 已到达或有效；流式适配层需按 body kind 另行处理
 Content-Length、chunked 与 close-delimited body。完整 API、所有权、
 partial/body 语义、libuvcpp 风格集成说明、线程/runtime 隔离与 C ABI 微基准见
 [`docs/C_API.md`](docs/C_API.md)。
