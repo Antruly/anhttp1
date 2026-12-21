@@ -57,6 +57,9 @@ make build-bench           # pico（-O3 与 -O3 -march=native）、verilith、an
 make bench                 # 五列交替基准
 make lib                   # C ABI 共享库 build/libanhttp1.so（--shared）
 make capi-test             # C ABI ctypes + C11 smoke 测试
+make stream-oracle         # 构建 llhttp 流式 oracle 与 stream_trace
+make stream-test           # 流式事件差分与 C ABI 流式测试
+make bench-stream          # 完整消息流式基准（对比 llhttp）
 make bench-capi            # 可选的 C ABI 微基准（对比 llhttp）
 ```
 
@@ -201,18 +204,19 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 
 `make lib` 使用 `anlangc build --cpu $(CPU) --shared` 构建
 `build/libanhttp1.so`（`CPU ?= native`；可传 `CPU=baseline` 构建可移植版本）。
-`src/capi.anl`（`(module anhttp1.capi)`）导出 56 个 `anhttp1_` 符号：兼容的
-一次性 `anhttp1_parse_request` / `anhttp1_parse_response` result 句柄及其
-标量/调用方缓冲访问器；低开销可复用 `anhttp1_parser_new` / `_free` / `_reset`
-上下文及 `anhttp1_parser_parse_request` / `_parse_response`、访问器与
-`anhttp1_parser_info` / `_parse_*_info` 标量快照接口；解析错误文本；一次性
-`anhttp1_chunked_decode`；以及增量 `anhttp1_chunked_new` / `_feed` / `_free`
-解码器。输入会复制到自有存储（可复用上下文只复制头部字节所需的输入，不保留
-调用方缓冲），输出只写入调用方缓冲。解析器仍只解析消息头：`complete` 表示
-头部完整，不表示 body 已到达或有效；流式适配层需按 body kind 另行处理
-Content-Length、chunked 与 close-delimited body。完整 API、所有权、
-partial/body 语义、libuvcpp 风格集成说明、线程/runtime 隔离与 C ABI 微基准见
-[`docs/C_API.md`](docs/C_API.md)。
+`src/capi.anl`（`(module anhttp1.capi)`）导出 105 个 `anhttp1_` 符号。完整流式
+解析器（`anhttp1_stream_new`/`_free`/`_reset`、`_set_lenient_mask` 及全部 11 个
+llhttp 9.5.0 `LENIENT_*` 标志设置器、`_set_limits`、`_set_skip_body`、
+`_set_connect_request`、`_set_allow_extension_methods`、`_set_method`、`_feed`、
+`_finish`、`_pause`、`_resume`、`_resume_after_upgrade`、标量/错误/名称访问器及
+`anhttp1_stream_event_next` 或零拷贝批量 `anhttp1_stream_event_buffer` 事件）
+支持完整请求/响应消息、body、chunked 数据/扩展/trailer、pipelining、EOF body、
+Upgrade/CONNECT/WebSocket 与限制。旧版仅头部接口保留兼容：一次性
+`anhttp1_parse_request` / `anhttp1_parse_response` result 句柄、可复用
+`anhttp1_parser_*` 上下文、解析错误文本、一次性/增量 chunked 解码器。输入复制到
+自有存储或按文档生命周期借用，输出写入调用方缓冲或借用事件 span。完整 API、
+所有权、事件/body 借用 span、lenient flags、集成说明、线程/runtime 隔离与 C ABI
+微基准见 [`docs/C_API.md`](docs/C_API.md)。
 
 ## 合规性
 
@@ -225,6 +229,11 @@ partial/body 语义、libuvcpp 风格集成说明、线程/runtime 隔离与 C A
 - `tests/split_test.py`：1233 个头流切分、2206 条 `last_len`、7110 组 chunked 切分。
 - `tests/llhttp_diff.py` + `tests/llhttp/llhttp_oracle.c`：6700 条记录对拍
   llhttp 9.5.0：5854 条完全一致，**846 条白名单差异**，0 条意外差异。
+- `tests/stream_diff.py` + `tests/llhttp/llhttp_stream_oracle.c`：完整流式解析器
+  事件级对拍 llhttp 9.5.0：**7105 条整包记录完全一致**、**39 条全 lenient 标志
+  矩阵一致**、**700 条随机 mask 样本一致**、**528 条切分归一化一致** + 13 条
+  `split_error_span` 白名单，**0 条意外差异**。`tests/stream_api.py`：92 条 C ABI
+  检查 PASS；`tests/capi_c_smoke.c`：89 条检查 PASS。
 
 11 类已文档化的 llhttp-vs-RFC 白名单（计数与 RFC 条款详见
 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md)）：
@@ -263,6 +272,21 @@ partial/body 语义、libuvcpp 风格集成说明、线程/runtime 隔离与 C A
 | chunked_decode_4k | 4229 | 297.0 / 263.5 | 294.6 / 253.7 | 710.0 / 635.3 | 131.6 / 115.4 | 161.3 / 122.8 | 32132.9 | 2.24x | 5.39x | 通过 | 通过 |
 严格未舍入中位数比值：`minimal_get` 3.0102x/4.1845x、`browser_req` 2.2340x/2.0840x、`big_100_headers` 2.1999x/2.0638x、`post_cl` 2.0295x/2.1278x、`chunked_req` 2.4515x/2.6433x、`response_reason` 2.1875x/2.0463x、`chunked_decode_4k` 2.2382x/5.3944x（pico native / verilith）。按严格中位数比较第二步为 7/7；该主机上样本最小值波动更大。
 <!-- BENCH_TABLE_END -->
+
+### 完整消息流式基准
+
+`make bench-stream` 通过 `tests/bench/bench_stream.py` 对 12 个完整消息负载
+（`minimal_get`、`browser_req`、`big_100_headers`、`post_cl`、`post_chunked`、
+`chunked_decode_4k`、`response_reason`、`pipelined_10`、`upgrade_ws`、
+`body_1m_stream`、`lenient_flags`、`error_early`）与 llhttp 9.5.0 做 3 遍 ×
+15 轮交替测量（每个工具/消息 45 个样本，`taskset -c 0`）。本次记录的运行
+（共享主机 load 约 10）中 **0/12 个负载达到 ≥2× 目标**：最接近的是
+`big_100_headers` 1.75x 与 `browser_req` 1.11x；body/chunked/lenient/error
+负载为 0.16x–0.78x，Callgrind Ir 比值为 0.17x–1.38x。完整表格、`NEXT=1`
+批量事件与逐事件 `event_next` 对比以及实测根因（事件队列物化 vs 直接回调、
+标量 chunk/trailer 状态机、lenient/error 慢路径、4 KiB 切片每 feed 开销）
+见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)；上方旧版仅头部基准表保持不变。
+
 
 ## 文档
 

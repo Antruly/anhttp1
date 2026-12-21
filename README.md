@@ -68,6 +68,9 @@ make build-bench           # pico (-O3 and -O3 -march=native), verilith, anhttp1
 make bench                 # 5-column alternating benchmark
 make lib                   # C ABI shared library build/libanhttp1.so (--shared)
 make capi-test             # C ABI ctypes + C11 smoke tests
+make stream-oracle         # build llhttp streaming oracle + stream_trace
+make stream-test           # streaming event diff + C ABI streaming tests
+make bench-stream          # full-message streaming benchmark vs llhttp
 make bench-capi            # optional C ABI microbenchmark vs llhttp
 ```
 
@@ -219,22 +222,23 @@ Two supported approaches:
 
 `make lib` builds `build/libanhttp1.so` with `anlangc build --cpu $(CPU)
 --shared` (`CPU ?= native`; pass `CPU=baseline` for a portable build). The
-wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 56 `anhttp1_`
-symbols: the compatibility one-shot `anhttp1_parse_request` /
-`anhttp1_parse_response` result handles with scalar and caller-buffer
-accessors; a lower-overhead reusable `anhttp1_parser_new` / `_free` / `_reset`
-context with `anhttp1_parser_parse_request` / `_parse_response`, scalar and
-caller-buffer accessors, and `anhttp1_parser_info` / `_parse_*_info` scalar
-snapshot helpers; parse error names; one-shot `anhttp1_chunked_decode`; and an
-incremental `anhttp1_chunked_new` / `_feed` / `_free` decoder. Inputs are
-copied into owned storage (the reusable context copies the head bytes and
-retains no caller buffer); outputs go to caller buffers. The parser remains
-head-only: a complete result means the message head is complete, not that the
-body is present or valid — streaming adapters must handle Content-Length,
-chunked and close-delimited bodies separately. See
-[`docs/C_API.md`](docs/C_API.md) for the full API, ownership, body/partial
-semantics, libuvcpp-style integration notes, threading/runtime isolation and
-the C ABI microbenchmark.
+wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 105 `anhttp1_`
+symbols. The full streaming parser (`anhttp1_stream_new`/`_free`/`_reset`,
+`_set_lenient_mask` and per-flag setters for all eleven llhttp 9.5.0
+`LENIENT_*` flags, `_set_limits`, `_set_skip_body`, `_set_connect_request`,
+`_set_allow_extension_methods`, `_set_method`, `_feed`, `_finish`, `_pause`,
+`_resume`, `_resume_after_upgrade`, scalar/error/name accessors and poll events
+via `anhttp1_stream_event_next` or the zero-copy batch
+`anhttp1_stream_event_buffer`) handles full request/response messages, bodies,
+chunked data/extensions/trailers, pipelining, EOF bodies, Upgrade/CONNECT/
+WebSocket and limits. The legacy head-only surface is preserved: one-shot
+`anhttp1_parse_request` / `anhttp1_parse_response` result handles, the reusable
+`anhttp1_parser_*` context, parse error names, and one-shot/incremental
+chunked decoders. Inputs are copied into owned storage or borrowed under the
+documented lifetimes; outputs go to caller buffers or borrowed event spans.
+See [`docs/C_API.md`](docs/C_API.md) for the full API, ownership, borrowed
+event/body spans, lenient flags, integration notes, threading/runtime
+isolation and the C ABI microbenchmark.
 
 ## Compliance
 
@@ -251,6 +255,12 @@ cross-check baseline is **llhttp 9.5.0 strict mode**.
 - `tests/llhttp_diff.py` + `tests/llhttp/llhttp_oracle.c` — 6700 records vs
   llhttp 9.5.0: 5854 exact matches, **846 whitelisted differences**, 0
   unexpected.
+- `tests/stream_diff.py` + `tests/llhttp/llhttp_stream_oracle.c` — full
+  streaming parser event-level diff vs llhttp 9.5.0: **7105 whole-feed
+  records exact**, **39-record lenient-flag matrix exact**, **700 random-mask
+  records exact**, **528 split-feed normalized exact** + 13 whitelisted
+  `split_error_span`, **0 unexpected**. `tests/stream_api.py`: 92 C ABI
+  checks PASS; `tests/capi_c_smoke.c`: 89 checks PASS.
 
 The 11 documented llhttp-vs-RFC whitelist categories are explained with counts
 and RFC citations in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md):
@@ -290,6 +300,23 @@ Values are median / min ns/request over 5 × 15 alternating rounds (75 samples p
 | chunked_decode_4k | 4229 | 297.0 / 263.5 | 294.6 / 253.7 | 710.0 / 635.3 | 131.6 / 115.4 | 161.3 / 122.8 | 32132.9 | 2.24x | 5.39x | pass | pass |
 Strict unrounded median ratios: `minimal_get` 3.0102x/4.1845x, `browser_req` 2.2340x/2.0840x, `big_100_headers` 2.1999x/2.0638x, `post_cl` 2.0295x/2.1278x, `chunked_req` 2.4515x/2.6433x, `response_reason` 2.1875x/2.0463x, `chunked_decode_4k` 2.2382x/5.3944x (pico native / verilith). Step 2 is 7/7 under strict median comparison; minima are noisier on this host.
 <!-- BENCH_TABLE_END -->
+
+### Full-message streaming benchmark
+
+`make bench-stream` runs `tests/bench/bench_stream.py` over twelve full-message
+workloads (`minimal_get`, `browser_req`, `big_100_headers`, `post_cl`,
+`post_chunked`, `chunked_decode_4k`, `response_reason`, `pipelined_10`,
+`upgrade_ws`, `body_1m_stream`, `lenient_flags`, `error_early`) with 3 passes ×
+15 alternating rounds (45 samples per tool/message, `taskset -c 0`) against
+llhttp 9.5.0. In the recorded run (shared-host load ~10) **0/12 workloads met
+the ≥2× target**: `big_100_headers` 1.75x and `browser_req` 1.11x were closest;
+body/chunked/lenient/error workloads ranged 0.16x–0.78x, with Callgrind Ir
+ratios 0.17x–1.38x. The full table, `NEXT=1` batch-vs-`event_next` comparison
+and measured root causes (event queue materialization vs direct callbacks,
+scalar chunk/trailer state machine, slow path for lenient/error, per-feed
+overhead for 4 KiB slices) are documented in
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); the existing head-only benchmark
+table above is unchanged.
 
 ## Documentation
 

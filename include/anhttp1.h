@@ -16,11 +16,13 @@ extern "C" {
  * Link with -lanhttp1 or load with dlopen(); exported symbols use the
  * anhttp1_ prefix.
  *
- * The parser is a strict RFC 9112 message-head parser (aligned with
- * verilith-http 0.1.0 strict mode). It parses request/response heads only:
- * status, framing fields and the header span table are reported, but body
- * bytes are not consumed or validated. See docs/C_API.md for the full body
- * and integration notes.
+ * The legacy one-shot/parser API is a strict RFC 9112 message-head parser
+ * (aligned with verilith-http 0.1.0 strict mode): it parses request/response
+ * heads only (status, framing fields and the header span table), without
+ * consuming or validating body bytes. The full streaming parser
+ * (anhttp1_stream_*, below) parses complete messages, bodies, chunked
+ * data/extensions/trailers, pipelining, Upgrade/CONNECT/WebSocket and all
+ * eleven llhttp 9.5.0 LENIENT_* flags. See docs/C_API.md for both APIs.
  *
  * Ownership and lifetimes:
  *   - anhttp1_parse_request() / anhttp1_parse_response() copy the input bytes

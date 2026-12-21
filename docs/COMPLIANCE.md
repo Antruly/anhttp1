@@ -229,6 +229,58 @@ table whenever `tests/llhttp_diff.py` output changes.
   list elements; this does not change framing because `chunked` must still be
   the final coding.
 
+## Streaming parser differential (llhttp 9.5.0 event level)
+
+The full streaming parser (`anhttp1_stream_*`) is cross-checked at callback /
+event level against llhttp 9.5.0 by `tests/stream_diff.py`, which drives two
+C probes over the same binary record bundle:
+
+- `tests/llhttp/llhttp_stream_oracle.c` — llhttp 9.5.0 with every callback
+  wired (`message_begin`, method/url/status/protocol/version with complete
+  callbacks, header field/value with complete callbacks, headers_complete,
+  body, chunk_header/complete, chunk extension name/value, message_complete,
+  finish), whole-feed and split-feed modes;
+- `tests/stream_trace.c` — anhttp1 streaming C ABI, draining events through
+  `anhttp1_stream_event_next` and printing the same normalized token stream,
+  final errno, absolute error position and finish result.
+
+Build and run:
+
+```sh
+make stream-oracle    # build/llhttp_stream_oracle + build/stream_trace
+make stream-test      # stream_diff.py + stream_api.py
+./tests/run_tests.sh  # also runs stream_diff/stream_api when probes exist
+```
+
+Latest local run (deterministic seed `0x7A11` mask sample, seed `0x51F1D`
+split cuts):
+
+- whole-feed: **7105 records exact** (vectors, fixed + generated corpus,
+  request/response modes, skip-body, HEAD/CONNECT, upgrade/101/h2, EOF bodies,
+  trailers, chunk extensions, empty values, pipelining, lenient combinations);
+- lenient-flag matrix: **39 records exact** covering all eleven
+  `LENIENT_*` flags individually and combined;
+- random lenient mask sample: **700 records exact** (mask bits 0..2047);
+- split-feed: **528 normalized exact**, **13 whitelisted `split_error_span`**,
+  **0 unexpected differences**;
+- `stream_api.py`: **92 checks PASS** (limits, pause/resume/finish, upgrade/
+  CONNECT/WebSocket, reset reuse, error metadata, event_buffer ownership and
+  borrowed spans); `capi_c_smoke.c`: **89 checks PASS** including the C11
+  streaming/event_buffer smoke.
+
+The single streaming whitelist category is `split_error_span`: on a split
+error feed, llhttp flushes an in-progress token callback depending on where
+the feed boundary lands, while anhttp1 emits the same bytes as a single
+normalized token. Final errno, finish result and absolute error position match
+exactly; only the event tokenization/span of the trailing in-progress token
+differs. Non-whitelisted differences fail `stream_diff.py`.
+
+Strict streaming semantics additionally include llhttp's upgrade pause when a
+request carrying `Connection: Upgrade` + `Upgrade` completes a body: the
+parser emits `MESSAGE_COMPLETE` and returns `ANHTTP1_STREAM_PAUSED_UPGRADE`
+with the absolute error position at the message end (covered by the
+`cl_then_upgrade` record).
+
 ## Non-whitelisted differences
 
 `tests/llhttp_diff.py` fails when a record differs and no category above

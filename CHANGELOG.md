@@ -8,6 +8,25 @@ Entries are generated from conventional commit subjects.
 ## [Unreleased]
 
 ### Added
+- Full streaming HTTP/1 message parser C ABI (`anhttp1_stream_*` in
+  `include/anhttp1.h` / `src/capi.anl`, state machine in `src/http1.anl` with
+  `src/hdefs.anl` / `src/hparse.anl`): foo requests/responses with bodies,
+  chunked data/extensions/trailers, pipelining, EOF bodies, Upgrade/CONNECT/
+  WebSocket, limits, pause/resume/finish/reset and all eleven llhttp 9.5.0
+  `LENIENT_*` flags. Events are polled via `anhttp1_stream_event_next` or the
+  borrowed batch view `anhttp1_stream_event_buffer`; method/URL/header spans
+  are borrowed from parser storage and body/upgrade spans borrow the feed
+  buffer. The strict path reuses the SIMD head parser and emits direct event
+  spans; the scalar llhttp-compatible path handles lenient flags, limits and
+  llhttp corner cases. The C ABI now exports 105 `anhttp1_` symbols.
+- Streaming differential and API tests: `make stream-oracle` builds
+  `build/llhttp_stream_oracle` and `build/stream_trace`; `tests/stream_diff.py`
+  compares event traces against llhttp 9.5.0 (7105 whole-feed exact, 39 flag
+  matrix exact, 700 mask sample exact, 528 split normalized exact + 13
+  `split_error_span` whitelisted, 0 unexpected); `tests/stream_api.py` adds 92
+  C ABI checks and `tests/capi_c_smoke.c` 89 checks. Added `make bench-stream`
+  / `tests/bench/bench_stream.c` + `bench_stream.py` over twelve full-message
+  workloads with an optional `NEXT=1` event_next comparison.
 
 - C ABI reusable parser context (`anhttp1_parser_new`/`_free`/`_reset`,
   `anhttp1_parser_parse_request`/`_parse_response`, scalar/caller-buffer

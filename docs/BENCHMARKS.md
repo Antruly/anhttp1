@@ -387,6 +387,114 @@ throughput bound:
   data-pointer primitive and an unchecked `str.parse_digits8` would also shorten
   span stores and `Content-Length` parsing.
 
+## Full-message streaming benchmark (anhttp1 streaming C ABI vs llhttp 9.5.0)
+
+The earlier tables in this document are the head-only / chunked-decode
+workloads (five-column harness) and the head-only C ABI microbenchmark
+(`docs/C_API.md`). This section adds the full-message streaming harness:
+`tests/bench/stream_messages.py` generates `tests/bench/stream_messages.bin`
+with twelve workloads (same `messages.py` inputs extended with full bodies,
+chunked responses, pipelining, upgrade, 1 MiB streaming, lenient flags and an
+early error); `tests/bench/bench_stream.c` compiles at `-O3 -g` against
+`build/libanhttp1.so` and llhttp 9.5.0, feeds identical bytes with identical
+slice boundaries, wires all llhttp callbacks and drains all anhttp1 events
+with an equivalent one-FNV-multiply mix per event/callback, and uses the same
+warmup/fixed-iteration timing loop on both sides; `tests/bench/bench_stream.py`
+runs alternating rounds pinned to core 0 and reports median/min ns per
+operation, speedup (`llhttp / anhttp1`, >1 means anhttp1 faster) and optional
+Callgrind Ir (`IR=1`). anhttp1 is measured through the C ABI; the batch
+`anhttp1_stream_event_buffer` view is the default mode (the older per-event
+`anhttp1_stream_event_next` poller is available via `NEXT=1`). This is a
+library-level message-parser benchmark, not an HttpArena end-to-end result.
+
+Final run: `REPEATS=3 ROUNDS=15` = **45 samples per tool/message**, `taskset
+-c 0`; shared-host load average during the run was **10.10 / 8.38 / 7.47**
+(18-core machine with unrelated background jobs), so absolute nanoseconds are
+noisy; ratios and Callgrind Ir are the comparison basis. anhttp1 is the
+streaming C ABI (batch event buffer); llhttp is the in-binary 9.5.0 oracle
+with all callbacks.
+
+| Message | Bytes | anhttp1 stream ns (median / min) | llhttp stream ns (median / min) | Speedup median (min) | Target >=2x |
+| --- | ---: | ---: | ---: | ---: | --- |
+| minimal_get | 37 | 240.2 / 176.4 | 137.6 / 111.1 | 0.57x (0.63x) | FAIL |
+| browser_req | 1245 | 1109.8 / 852.1 | 1228.2 / 1028.5 | 1.11x (1.21x) | FAIL |
+| big_100_headers | 7572 | 4989.3 / 3944.9 | 8711.5 / 6707.1 | 1.75x (1.70x) | FAIL |
+| post_cl | 1205 | 530.9 / 433.7 | 368.8 / 306.0 | 0.69x (0.71x) | FAIL |
+| post_chunked | 4404 | 2203.0 / 1743.0 | 746.6 / 642.2 | 0.34x (0.37x) | FAIL |
+| chunked_decode_4k | 4302 | 1853.7 / 1582.1 | 617.7 / 505.9 | 0.33x (0.32x) | FAIL |
+| response_reason | 35007 | 964.3 / 781.0 | 623.0 / 526.9 | 0.65x (0.67x) | FAIL |
+| pipelined_10 | 600 | 1907.1 / 1554.9 | 1482.4 / 1215.8 | 0.78x (0.78x) | FAIL |
+| upgrade_ws | 162 | 492.3 / 411.4 | 300.7 / 245.6 | 0.61x (0.60x) | FAIL |
+| body_1m_stream | 1048691 | 9550.2 / 7968.9 | 2785.0 / 2338.3 | 0.29x (0.29x) | FAIL |
+| lenient_flags | 96 | 1323.5 / 1084.9 | 293.3 / 240.6 | 0.22x (0.22x) | FAIL |
+| error_early | 33 | 510.4 / 391.8 | 81.6 / 70.2 | 0.16x (0.18x) | FAIL |
+
+**Result: 0/12 workloads met the ≥2x target on this 45-sample run.** The
+closest were `big_100_headers` (1.75x; earlier 3- and 2-round checks reached
+~2.0x before the host load rose, so this is not a stable claim) and
+`browser_req` (1.11x). All body/chunked/lenient/error workloads were slower
+than llhttp (0.16x–0.78x). No workload configuration, iteration counts or
+message bytes were changed to mask this.
+
+Callgrind Ir per operation (`IR=1` methodology, `LD_BIND_NOW=1`,
+`--collect-atstart=no --toggle-collect=<run helper>`, one message per run,
+`:42:` the deterministic instruction ratio):
+
+| Message | anhttp1 Ir | llhttp Ir | Ir ratio (llhttp/anhttp1) |
+| --- | ---: | ---: | ---: |
+| minimal_get | 2,185 | 1,184 | 0.54x |
+| browser_req | 8,883 | 12,238 | 1.38x |
+| big_100_headers | 56,060 | 67,213 | 1.20x |
+| post_cl | 5,062 | 3,639 | 0.72x |
+| post_chunked | 18,870 | 7,203 | 0.38x |
+| chunked_decode_4k | 16,975 | 5,486 | 0.32x |
+| response_reason | 8,928 | 6,418 | 0.72x |
+| pipelined_10 | 20,468 | 13,961 | 0.68x |
+| upgrade_ws | 4,346 | 2,909 | 0.67x |
+| body_1m_stream | 96,402 | 31,425 | 0.33x |
+| lenient_flags | 10,773 | 2,530 | 0.23x |
+| error_early | 4,337 | 748 | 0.17x |
+
+Why the target was not reached (measured root causes, not adjusted away):
+
+1. **Event delivery model.** llhttp invokes C function pointers directly
+   in-binary; anhttp1's streaming C ABI queues 48-byte events and the caller
+   drains them. Every `GET /` emits 15 events and every header 4 events;
+   `ev_push` + caller mix alone is comparable to llhttp's entire callback
+   path. The batch `event_buffer` view removed the per-event `event_next`
+   call and span-resolution loop but cannot remove event materialization
+   itself. In a separate `NEXT=1 REPEATS=1 ROUNDS=3` comparison on the same
+   host, batch `event_buffer` was faster than per-event `event_next` by
+   1.34x–2.10x on most event-heavy workloads (`browser_req` 2.09x,
+   `post_chunked` 2.10x, `response_reason` 1.93x, `big_100_headers` 1.67x,
+   `pipelined_10` 1.59x, `post_cl` 1.49x, `minimal_get` 1.41x, `upgrade_ws`
+   1.34x); it was roughly neutral on `lenient_flags`/`error_early`
+   (1.04x/1.10x) and reversed under host noise on `chunked_decode_4k` and
+   `body_1m_stream` (0.92x/0.85x). Strict-path parsing reuses the SIMD
+   parser and reached 1.38x Ir / 1.11x time on `browser_req` and 1.20x Ir on
+   `big_100_headers`.
+2. **Chunked state machine.** Chunk-size lines/extension/trailer bytes are
+   processed through a scalar per-byte state dispatch (`csr_dispatch` reading
+   and writing state slots per byte) and the trailer header block still falls
+   back to the scalar `hparse` header parser plus `scan_header_events`
+   (`post_chunked` 0.38x Ir, `chunked_decode_4k` 0.32x Ir).
+3. **Lenient / error paths.** Any non-zero lenient mask or a rejected head
+   bypasses the strict SIMD fast path and uses the scalar llhttp-compatible
+   parser and prefix event reconstruction (`lenient_flags` 0.23x Ir,
+   `error_early` 0.17x Ir; `error_early` also pays `method_lookup` on its
+   prefix reconstruction).
+4. **Many small feeds.** `body_1m_stream` uses 4096-byte slices (256 feeds):
+   each feed has C ABI call overhead, per-feed arena/state reset, one body
+   event push and a batch drain/drain-mix; llhttp's `execute` loop simply
+   advances over body bytes (`body_1m_stream` 0.33x Ir / 0.29x time).
+5. **C ABI vs direct.** The existing head-only C ABI microbenchmark in
+   `docs/C_API.md` shows the reusable C ABI parser at 2.65x–5.74x and direct
+   AnLang parsing at 5.80x–7.95x vs llhttp. This round did not add a separate
+   direct AnLang streaming benchmark entry point; the streaming numbers above
+   are C ABI numbers, and the `NEXT=1` run compares the batch event view with
+   per-event polling on the same C ABI. A direct streaming benchmark and
+   callback-based C ABI are listed as remaining work/limitations.
+
 ## Missing / useful compiler primitives (not modified here)
 
 1. **Signed byte compare / multi-class SIMD**: `simd.slt_u8` (or direct
@@ -416,6 +524,10 @@ make check build
 ./tests/run_tests.sh                 # includes llhttp diff when oracle exists
 make build-bench
 REPEATS=5 ROUNDS=15 ./tests/bench/run_bench.sh
+make stream-oracle stream-test
+REPEATS=3 ROUNDS=15 python3 tests/bench/bench_stream.py
+REPEATS=3 ROUNDS=15 NEXT=1 python3 tests/bench/bench_stream.py
+IR=1 REPEATS=1 ROUNDS=1 python3 tests/bench/bench_stream.py
 ```
 
 The benchmark driver prints JSON (median/min/max/samples per tool and message)

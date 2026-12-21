@@ -1,16 +1,19 @@
 # anhttp1 C ABI
 
 anhttp1 ships a C ABI shared library (`build/libanhttp1.so`) for C, C++,
-Python and other runtimes that need strict RFC 9112 request/response head
-parsing and chunked decoding without embedding the AnLang toolchain. The
-implementation lives in [`src/capi.anl`](../src/capi.anl)
+Python and other runtimes that need a full streaming HTTP/1 message parser,
+strict RFC 9112 head parsing and chunked decoding without embedding the
+AnLang toolchain. The implementation lives in [`src/capi.anl`](../src/capi.anl)
 (`(module anhttp1.capi)`) and exports plain C symbols with the `anhttp1_`
 prefix. Public declarations are in [`include/anhttp1.h`](../include/anhttp1.h).
 
 Scope: Linux ELF x86-64 (System V ABI), 64-bit `size_t` / `uint64_t`. The
-parser semantics are the same as `parse_request` / `parse_response` and
-`chunked_decode` in the AnLang API; this layer adds opaque handles, input
-ownership and caller-buffer copying.
+legacy head-only API keeps the `parse_request` / `parse_response` /
+`chunked_decode` semantics; the streaming parser (`anhttp1_stream_*`, backed by
+`src/http1.anl` / `src/hparse.anl`) implements the complete HTTP/1 message
+state machine with all eleven llhttp 9.5.0 `LENIENT_*` flags, poll events,
+pause/resume/finish, body/chunk/trailer decoding, Upgrade/CONNECT/WebSocket
+semantics and configurable limits.
 
 ## Build and link
 
@@ -39,8 +42,8 @@ cc -std=c11 -Iinclude app.c -Lbuild -lanhttp1 -Wl,-rpath,'$ORIGIN' -o app
 ```
 
 From Python use `ctypes.CDLL("build/libanhttp1.so")`; from C++ include
-`anhttp1.h` (it has `extern "C"` guards). All 56 exported symbols have the
-`anhttp1_` prefix:
+`anhttp1.h` (it has `extern "C"` guards). All 105 exported symbols have the
+`anhttp1_` prefix. The legacy head-only family (56 symbols) is:
 
 ```text
 anhttp1_parse_request, anhttp1_parse_response
@@ -65,6 +68,9 @@ anhttp1_parser_header_name, header_value
 anhttp1_chunked_decode, anhttp1_chunked_new, anhttp1_chunked_feed
 anhttp1_chunked_free
 ```
+
+The remaining 49 symbols are the streaming `anhttp1_stream_*` family, listed
+with semantics in “Full streaming parser” below.
 
 ## Handles, ownership and lifetimes
 
@@ -443,11 +449,140 @@ State and buffer rules:
   should stop after the first `ANHTTP1_OK`.
 - The optional trailing NUL rule applies when `cap >= out_len + 1`.
 
+## Full streaming parser
+
+`anhttp1_stream_*` parses complete HTTP/1 messages (requests and responses)
+across arbitrary feed boundaries. It handles request/status lines, HTTP/1.0
+and HTTP/1.1, all llhttp method ids plus optional extension methods, header
+validation, Content-Length/Transfer-Encoding conflict and duplicate rules,
+chunked size lines, extensions, chunk data, trailers, keep-alive and
+pipelined messages, EOF-delimited bodies (completed by `finish`), Upgrade
+(101 / request Upgrade) and CONNECT 2xx/authority tunnels, WebSocket upgrade
+bytes, and all eleven llhttp lenient flags. It is implemented in
+`src/http1.anl` and mirrored to llhttp 9.5.0 at event level
+(`tests/stream_diff.py`).
+
+```c
+typedef int64_t anhttp1_stream;
+
+anhttp1_stream anhttp1_stream_new(uint64_t type); /* 0 both, 1 request, 2 response */
+void anhttp1_stream_free(anhttp1_stream parser);
+void anhttp1_stream_reset(anhttp1_stream parser);
+
+void anhttp1_stream_set_lenient_mask(anhttp1_stream parser, uint64_t mask);
+uint64_t anhttp1_stream_get_lenient_mask(anhttp1_stream parser);
+/* Per-flag boolean setters: headers, chunked_length, keep_alive,
+ * transfer_encoding, version, data_after_close, optional_lf_after_cr,
+ * optional_crlf_after_chunk, optional_cr_before_lf,
+ * spaces_after_chunk_size, header_value_relaxed. */
+void anhttp1_stream_set_limits(anhttp1_stream parser, uint64_t max_headers,
+                               uint64_t max_header_bytes,
+                               uint64_t max_line_bytes,
+                               uint64_t max_body_bytes); /* 0 = unlimited */
+void anhttp1_stream_set_skip_body(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_connect_request(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_allow_extension_methods(anhttp1_stream parser, bool enabled);
+void anhttp1_stream_set_method(anhttp1_stream parser, uint64_t method);
+
+int64_t anhttp1_stream_feed(anhttp1_stream parser, const uint8_t *data,
+                            size_t len, size_t *consumed);
+int64_t anhttp1_stream_finish(anhttp1_stream parser);
+void anhttp1_stream_pause(anhttp1_stream parser);
+void anhttp1_stream_resume(anhttp1_stream parser);
+void anhttp1_stream_resume_after_upgrade(anhttp1_stream parser);
+```
+
+`feed` returns a stream status: `0` OK, `1` PAUSED, `2` PAUSED_UPGRADE,
+`3` PAUSED_H2_UPGRADE, `4` ERROR (negative returns are invalid arguments or
+allocation failure); `*consumed` receives the bytes consumed from this feed
+(when non-NULL). `finish` signals EOF: it completes close/EOF-delimited bodies
+with `body_end` + `message_complete` and a `finish` event, returns `0`, or
+returns `14` (`ANHTTP1_ERRNO_INVALID_EOF_STATE`) when the message is
+incomplete/partial; after an existing error it appends a `finish` event and
+returns `0`. `pause`/`resume` set/clear a user pause (the next feed returns
+`PAUSED` and emits a `paused` event; resume emits `resumed` on the next feed).
+Upgrade pauses leave unconsumed input bytes available to the caller via
+`*consumed` and the `upgrade` event span; call `resume_after_upgrade` to parse
+subsequent HTTP/1 messages on the same context.
+
+Limits: `max_headers` (field count), `max_header_bytes` (head size),
+`max_line_bytes` (header/line), `max_body_bytes` (decoded/forwarded body);
+exceeding any limit produces ERROR with errno `100`–`103`
+(`ANHTTP1_ERRNO_LIMIT_HEADER_BYTES`, `_LIMIT_HEADERS`, `_LIMIT_LINE`,
+`_LIMIT_BODY`). `skip_body` consumes and suppresses body events (matching
+llhttp `on_headers_complete` return 1), `connect_request` selects CONNECT
+response framing, `allow_extension_methods` allows tchar method tokens beyond
+the built-in llhttp table, and `set_method` supplies the request method (for
+example HEAD) when parsing a response context.
+
+### Lenient flags
+
+All eleven llhttp 9.5.0 `LENIENT_*` bits are implemented and have individual
+and combined differential tests (`tests/stream_diff.py` `FLAG_MATRIX`):
+
+| Constant | Value | Effect |
+| --- | ---: | --- |
+| `ANHTTP1_LENIENT_HEADERS` | `0x1` | accepts obs-fold, space before colon on known headers, leading SP, lenient value bytes |
+| `ANHTTP1_LENIENT_CHUNKED_LENGTH` | `0x2` | permits Content-Length + Transfer-Encoding |
+| `ANHTTP1_LENIENT_KEEP_ALIVE` | `0x4` | allows messages after Connection: close / HTTP/1.0 keep-alive rules |
+| `ANHTTP1_LENIENT_TRANSFER_ENCODING` | `0x8` | accepts non-chunked Transfer-Encoding |
+| `ANHTTP1_LENIENT_VERSION` | `0x10` | accepts HTTP/1.x versions outside 1.0/1.1 |
+| `ANHTTP1_LENIENT_DATA_AFTER_CLOSE` | `0x20` | permits bytes after a close-delimited response |
+| `ANHTTP1_LENIENT_OPTIONAL_LF_AFTER_CR` | `0x40` | accepts CR without LF at line ends |
+| `ANHTTP1_LENIENT_OPTIONAL_CRLF_AFTER_CHUNK` | `0x80` | accepts chunk data directly followed by next chunk size |
+| `ANHTTP1_LENIENT_OPTIONAL_CR_BEFORE_LF` | `0x100` | accepts LF-only line terminators |
+| `ANHTTP1_LENIENT_SPACES_AFTER_CHUNK_SIZE` | `0x200` | accepts SP/HTAB after chunk size |
+| `ANHTTP1_LENIENT_HEADER_VALUE_RELAXED` | `0x400` | accepts C0 controls (except NUL) in header values |
+
+### Events, ownership and borrowed buffers
+
+`anhttp1_event` has `type`, `flags`, `method`, `data`, `len`, `aux`, `aux2`.
+Event types are `ANHTTP1_EVT_MESSAGE_BEGIN` (1) through
+`ANHTTP1_EVT_STATUS_COMPLETE` (33): method/url/status/protocol/version and
+their `_complete` events, header field/value and their `_complete` events,
+`HEADERS_COMPLETE`, `BODY`, `BODY_END`, `CHUNK_HEADER`, `CHUNK_COMPLETE`,
+chunk extension name/value and their `_complete` events, trailer field/value,
+`MESSAGE_COMPLETE`, `UPGRADE`, `FINISH`, `ERROR`, `PAUSED`, `RESUMED`,
+`RESET`. `HEADERS_COMPLETE` carries `flags`, `method`, `aux` = Content-Length
+and `aux2` = status/upgrade/version; `ERROR` carries phase in `flags`, errno in
+`aux` and absolute/feed positions; body and upgrade spans point at the fed
+input bytes; header/method/URL/status/trailer spans point into the parser's
+internal arena (or the stable feed copy) — all are borrowed and valid until
+the next `feed`, `reset` or `free`.
+
+Events are drained either one at a time:
+`int64_t anhttp1_stream_event_next(parser, anhttp1_event *out)` (returns `1`
+written, `0` empty, `-1` invalid), or in a zero-copy batch:
+`int64_t anhttp1_stream_event_buffer(parser, const anhttp1_event **out_events,
+size_t *out_count)` resolves queued unread spans in place, advances the event
+cursor and returns a borrowed pointer to the unread event array; it returns
+`ANHTTP1_OK` or `-1` for invalid arguments. `*out_count` may be 0 (including
+after all events were read). The array and its data pointers remain valid
+until the next feed/reset/free. `anhttp1_stream_event_count` /
+`_event_cursor` expose queue positions; `reset` clears events and parse state
+while preserving type/configuration/limits/lenient mask.
+
+Error metadata: `anhttp1_stream_errno` (llhttp-compatible errno 0–38 plus
+limit errno 100–103), `_error_pos` (absolute stream byte offset),
+`_error_pos_feed` (offset within the last feed), `_error_stage` (phase
+`ANHTTP1_EVT_*`-like phase id), `_phase`, `_pause_kind`, `_error_reason`
+(copy helper), `_errno_name` and `_method_name` (two-phase caller-buffer copy
+with optional NUL, as for the head API). Message accessors:
+`_type`, `_http_major`, `_http_minor`, `_method`, `_http_status`, `_upgrade`,
+`_flags`, `_content_length`, `_should_keep_alive`, `_message_needs_eof`.
+Flags use `ANHTTP1_F_*` (keep-alive, close, connection upgrade, chunked,
+upgrade, content-length, skipbody, trailing, transfer-encoding).
+
+Handles are single-threaded like the head API; the same AnLang runtime
+isolation rules apply. `free`/`reset` on `<= 0` handles are no-ops; invalid
+handles return sentinel errors as documented in the header.
+
 ## Streaming integration notes
 
-The current AnLang parser exposes only a head parse and a separate chunked
-decoder, so a C++ adapter replacing llhttp cannot treat a COMPLETE parse
-result as a complete HTTP message. A libuvcpp-style adapter should keep one
+The legacy head-only surface (kept for compatibility) exposes only a head
+parse and a separate chunked decoder, so an adapter using it cannot treat a
+COMPLETE parse result as a complete HTTP message; new full-message adapters
+should use `anhttp1_stream_*` above. A libuvcpp-style adapter should keep one
 `anhttp1_parser` context per connection, call
 `anhttp1_parser_parse_request_info` / `_parse_response_info` on the
 accumulated head buffer to read scalar fields in one call, and iterate headers
@@ -634,24 +769,33 @@ SIMD header classifier and are not claimed to meet the ≥2× target.
 
 - Only Linux ELF x86-64 is built by `anlangc build --shared`; Windows/macOS
   support depends on the toolchain.
-- Inputs are copied; the C ABI does not expose zero-copy spans into caller
-  memory (the toolchain has no raw-string borrow primitive). One-shot results
-  own a full input copy until `anhttp1_result_free`; the reusable context owns
-  the copied head bytes until the next parse, reset or free.
-- The parse API is head-only and exposes no streaming head parser state,
-  total-consumed field, or body buffer API. Chunked decoding is streamable
-  through the decoder handle; Content-Length/close bodies are left to the
-  adapter.
+- The legacy head API copies inputs and does not expose zero-copy spans into
+  caller memory (the toolchain has no raw-string borrow primitive). One-shot
+  results own a full input copy until `anhttp1_result_free`; the reusable
+  parser context owns the copied head bytes until the next parse, reset or
+  free. The streaming API borrows body/upgrade spans from the feed buffer and
+  header/start-line/trailer spans from parser storage; caller-visible lifetimes
+  are documented above and must be respected.
+- The legacy one-shot/parser API is head-only and exposes no streaming head
+  parser state, total-consumed field, or body buffer API. The streaming API
+  covers full messages; its strict SIMD fast path applies only when lenient
+  mask is 0, all limits are 0, extension methods are off and no partial-head
+  events have been emitted; lenient flags, limits, extension methods and
+  rejected heads use the scalar llhttp-compatible path. There is no callback
+  registration API (poll/batch events only).
 - Parse functions return 0 for invalid arguments/allocation failure only;
   parse errors return a result handle with `status == ERROR`.
 - Arbitrary/reused handles are not validated; calling with a corrupted or
   freed handle is undefined behavior (non-positive handles return the sentinel
   errors described above). `data`/`out` pointers must be valid for the lengths
   passed.
-- The one-shot API remains allocation-bound for small messages and does not
-  meet the ≥2× llhttp target by itself; the reusable parser context is the
-  optimized C ABI path. The portable `CPU=baseline` library build is not
-  covered by the native benchmark numbers.
+- The legacy one-shot API remains allocation-bound for small messages and does
+  not meet the ≥2× llhttp target by itself; the reusable parser context is the
+  optimized head-only C ABI path. In the full-message streaming benchmark
+  (`docs/BENCHMARKS.md`) 0/12 workloads met the ≥2× target in the recorded
+  3×15 run (closest `big_100_headers` 1.75x, `browser_req` 1.11x; measured
+  root causes are documented there). The portable `CPU=baseline` library build
+  is not covered by the native benchmark numbers.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is
   documented but not covered by the test suite. The ctypes and C smoke tests
   run single-threaded.
