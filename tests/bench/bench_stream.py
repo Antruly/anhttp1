@@ -139,7 +139,7 @@ def main():
     ir = {}
     if want_ir:
         for idx, name in enumerate(NAMES):
-            a = run_ir(idx, "anhttp1_stream")
+            a = run_ir(idx, AN_TOOL)
             l = run_ir(idx, "llhttp_stream")
             ir[idx] = (a, l)
             if a and l:
