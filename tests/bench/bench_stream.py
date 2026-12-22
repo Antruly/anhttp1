@@ -18,10 +18,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 BENCH = os.environ.get("BENCH_STREAM", os.path.join(ROOT, "build", "bench_stream"))
 BUNDLE = os.environ.get("STREAM_BUNDLE",
                         os.path.join(ROOT, "tests", "bench", "stream_messages.bin"))
-TOOLS = ("anhttp1_stream", "llhttp_stream")
+AN_TOOL = os.environ.get("AN_TOOL", "anhttp1_stream")
+TOOLS = (AN_TOOL, "llhttp_stream")
 NEXT_TOOL = "anhttp1_stream_next"
 TOGGLE = {
     "anhttp1_stream": "run_anhttp1_stream*",
+    "anhttp1_stream_direct": "run_anhttp1_stream*",
     "anhttp1_stream_next": "run_anhttp1_stream*",
     "llhttp_stream": "run_llhttp_stream",
 }
@@ -116,7 +118,7 @@ def main():
 
     rows = []
     for idx, name in enumerate(NAMES):
-        a = samples["anhttp1_stream"][idx]
+        a = samples[AN_TOOL][idx]
         l = samples["llhttp_stream"][idx]
         amed, amin = statistics.median(a), min(a)
         lmed, lmin = statistics.median(l), min(l)
@@ -160,8 +162,8 @@ def main():
 
     print("\nRuns: %d x %d alternating rounds = %d samples per tool/message "
           "(ns/op median / min)" % (repeats, rounds, rounds * repeats))
-    print("| message | bytes | anhttp1 stream ns | llhttp stream ns | "
-          "speedup (llhttp/anhttp1) | pass >=2x |")
+    print("| message | bytes | %s ns | llhttp stream ns | "
+          "speedup (llhttp/anhttp1) | pass >=2x |" % AN_TOOL)
     print("| --- | ---: | ---: | ---: | ---: | --- |")
     passed = 0
     for row in rows:

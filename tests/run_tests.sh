@@ -13,6 +13,8 @@ fi
 if [ -x build/llhttp_stream_oracle ] && [ -x build/stream_trace ]; then
   python3 tests/stream_diff.py
   python3 tests/stream_api.py
+  python3 tests/direct_diff.py
+  python3 tests/direct_api.py
 else
   echo "stream_diff: skipped (stream probes unavailable)"
 fi

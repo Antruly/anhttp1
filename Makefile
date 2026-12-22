@@ -58,6 +58,8 @@ stream-oracle: build lib
 stream-test: stream-oracle
 	python3 tests/stream_diff.py
 	python3 tests/stream_api.py
+	python3 tests/direct_diff.py
+	python3 tests/direct_api.py
 
 build-bench: prepare
 	$(CC) $(PICO_CFLAGS) -I$(PICO_DIR) tests/bench/bench_pico.c $(PICO_DIR)/picohttpparser.c -o $(BUILD)/bench_pico

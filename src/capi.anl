@@ -14,7 +14,8 @@
     (only chunked_new chunked_keeping_trailers
           chunked_decode chunked_free))
   (import "http1.anl"
-    (only ev_rec http1_new http1_free http1_reset
+    (only ev_rec http1_new http1_new_direct http1_free http1_reset
+          http1_feed_direct http1_finish_direct
           http1_set_lenient_mask http1_get_lenient_mask
           http1_set_limits http1_set_skip_body http1_set_connect_request
           http1_set_allow_ext_method http1_set_method
@@ -1489,6 +1490,51 @@
     (effects alloc)
     (export c)
     (return (call http1_finish parser)))
+
+  (fn anhttp1_stream_new_direct
+    (doc "Create a streaming parser with borrowed input views and llhttp-parity events.")
+    (params (ptype u64))
+    (ret i64)
+    (effects alloc)
+    (export c)
+    (return (call http1_new_direct ptype)))
+
+  (fn anhttp1_stream_feed_direct
+    (doc "Feed input and return the feed's parity events directly; spans may borrow data.")
+    (params (parser i64) (data (rawptr u8)) (len u64) (consumed (rawptr-mut u64))
+            (out_events (rawptr-mut u8)) (out_count (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (le parser (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (and (ptr.is_null data) (gt len (const u64 0)))
+      (do (return (const i64 -1)))
+      (do))
+    (if (gt len (call max_input_len))
+      (do (return (const i64 -1)))
+      (do))
+    (if (or (ptr.is_null out_events) (ptr.is_null out_count))
+      (do (return (const i64 -1)))
+      (do))
+    (return (call http1_feed_direct parser data len consumed out_events out_count)))
+
+  (fn anhttp1_stream_finish_direct
+    (doc "Signal EOF for a direct parser and return any parity events it produces.")
+    (params (parser i64) (out_events (rawptr-mut u8)) (out_count (rawptr-mut u64)))
+    (ret i64)
+    (effects alloc)
+    (safety unsafe)
+    (export c)
+    (if (le parser (const i64 0))
+      (do (return (const i64 -1)))
+      (do))
+    (if (or (ptr.is_null out_events) (ptr.is_null out_count))
+      (do (return (const i64 -1)))
+      (do))
+    (return (call http1_finish_direct parser out_events out_count)))
 
   (fn anhttp1_stream_pause
     (params (parser i64)) (ret unit) (effects alloc) (export c)

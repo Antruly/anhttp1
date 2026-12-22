@@ -176,6 +176,42 @@ static uint64_t run_anhttp1_stream(anhttp1_stream sp, const unsigned char *data,
 }
 
 __attribute__((noinline))
+static uint64_t run_anhttp1_stream_direct(anhttp1_stream sp,
+                                          const unsigned char *data, size_t len,
+                                          uint32_t tag, uint32_t mask,
+                                          uint32_t chunk) {
+    anhttp1_stream_reset(sp);
+    anhttp1_stream_set_lenient_mask(sp, mask);
+    uint64_t hash = FNV_OFFSET;
+    int64_t rc = 0;
+    size_t off = 0;
+    while (off < len) {
+        size_t n = len - off;
+        if (chunk && n > chunk) n = chunk;
+        size_t consumed = 0;
+        const anhttp1_event *evs = NULL;
+        size_t ne = 0;
+        rc = anhttp1_stream_feed_direct(sp, data + off, n, &consumed,
+                                        &evs, &ne);
+        for (size_t i = 0; i < ne; i++) mix_event(&hash, &evs[i]);
+        if (rc != 0) break;
+        off += n;
+    }
+    const anhttp1_event *evs = NULL;
+    size_t ne = 0;
+    int64_t fr = anhttp1_stream_finish_direct(sp, &evs, &ne);
+    for (size_t i = 0; i < ne; i++) mix_event(&hash, &evs[i]);
+    uint64_t v = (uint64_t)rc ^ ((uint64_t)fr << 8) ^
+                 ((uint64_t)anhttp1_stream_errno(sp) << 16) ^
+                 (anhttp1_stream_flags(sp) << 24) ^
+                 ((uint64_t)anhttp1_stream_http_status(sp) << 40) ^
+                 ((uint64_t)anhttp1_stream_method(sp) << 56);
+    hash = (hash ^ v) * FNV_PRIME;
+    (void)tag;
+    return hash;
+}
+
+__attribute__((noinline))
 static uint64_t run_llhttp_stream(const unsigned char *data, size_t len,
                                   uint32_t tag, uint32_t mask, uint32_t chunk) {
     sctx ctx;
@@ -262,19 +298,27 @@ int main(int argc, char **argv) {
         int do_next = !strcmp(mode, "all") ||
                       !strcmp(mode, "anhttp1_stream_next");
         int do_an = !strcmp(mode, "all") || !strcmp(mode, "anhttp1_stream");
+        int do_direct = !strcmp(mode, "anhttp1_stream_direct");
         int do_ll = !strcmp(mode, "all") || !strcmp(mode, "llhttp_stream");
-        if (do_an || do_next) {
-            const char *tname = do_an ? "anhttp1_stream" : "anhttp1_stream_next";
+        if (do_an || do_next || do_direct) {
+            const char *tname = do_direct ? "anhttp1_stream_direct" :
+                                (do_an ? "anhttp1_stream" : "anhttp1_stream_next");
             int batch = do_an ? 1 : 0;
-            anhttp1_stream sp = anhttp1_stream_new(tag == 0 ? 1 : 2);
+            anhttp1_stream sp = do_direct
+                ? anhttp1_stream_new_direct(tag == 0 ? 1 : 2)
+                : anhttp1_stream_new(tag == 0 ? 1 : 2);
             if (!sp) return 2;
             uint64_t chk = 0;
             for (uint64_t i = 0; i < w; i++)
-                chk ^= run_anhttp1_stream(sp, payload, len, tag, mask, chunk, batch);
+                chk ^= do_direct
+                    ? run_anhttp1_stream_direct(sp, payload, len, tag, mask, chunk)
+                    : run_anhttp1_stream(sp, payload, len, tag, mask, chunk, batch);
             struct timespec t0, t1;
             clock_gettime(CLOCK_MONOTONIC, &t0);
             for (uint64_t i = 0; i < n; i++)
-                chk ^= run_anhttp1_stream(sp, payload, len, tag, mask, chunk, batch);
+                chk ^= do_direct
+                    ? run_anhttp1_stream_direct(sp, payload, len, tag, mask, chunk)
+                    : run_anhttp1_stream(sp, payload, len, tag, mask, chunk, batch);
             clock_gettime(CLOCK_MONOTONIC, &t1);
             uint64_t ns = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
                           (uint64_t)(t1.tv_nsec - t0.tv_nsec);

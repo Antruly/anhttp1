@@ -567,6 +567,44 @@ int64_t anhttp1_stream_event_buffer(anhttp1_stream parser,
                                     const anhttp1_event **out_events,
                                     size_t *out_count);
 
+/*
+ * Direct / borrowed streaming API (lowest-overhead path, llhttp-parity event
+ * stream).
+ *
+ * anhttp1_stream_new_direct() creates a parser whose feed/finish entries are
+ * anhttp1_stream_feed_direct() / anhttp1_stream_finish_direct(). They parse
+ * and return the call's events in one step without a separate
+ * anhttp1_stream_event_buffer() poll. Event data pointers for start-line
+ * tokens, header fields/values and trailer tokens may borrow the data buffer
+ * passed to anhttp1_stream_feed_direct() (as body/chunk event pointers
+ * already do); they remain valid until the next feed_direct(),
+ * finish_direct(), reset() or free() on the same parser and while that input
+ * buffer remains unchanged and alive. Tokens split across feeds or produced
+ * by the general state machine may point into the parser's internal arena
+ * with the same lifetime.
+ *
+ * The direct event stream contains the events corresponding to the llhttp
+ * 9.5.0 callbacks: MESSAGE_BEGIN, METHOD/URL/STATUS/PROTOCOL/VERSION and
+ * their *_COMPLETE events, HEADER_FIELD/HEADER_VALUE and *_COMPLETE,
+ * HEADERS_COMPLETE, BODY, CHUNK_HEADER, CHUNK_COMPLETE, chunk-extension and
+ * trailer events, and MESSAGE_COMPLETE. Synthetic bookkeeping events
+ * (RESET, BODY_END, UPGRADE, FINISH, ERROR, PAUSED, RESUMED) are not emitted;
+ * the feed/finish return value, errno and scalar accessors report them.
+ * The returned event array is borrowed from the parser and remains valid
+ * until the next feed_direct(), finish_direct(), reset() or free().
+ * *out_events receives the first event, *out_count the event count (0 is
+ * valid). feed_direct() returns the stream status (0..4) or -1 on invalid
+ * arguments; finish_direct() returns the finish status (0 or 14) or -1.
+ */
+anhttp1_stream anhttp1_stream_new_direct(uint64_t type);
+int64_t anhttp1_stream_feed_direct(anhttp1_stream parser, const uint8_t *data,
+                                   size_t len, size_t *consumed,
+                                   const anhttp1_event **out_events,
+                                   size_t *out_count);
+int64_t anhttp1_stream_finish_direct(anhttp1_stream parser,
+                                     const anhttp1_event **out_events,
+                                     size_t *out_count);
+
 int64_t anhttp1_stream_error_reason(anhttp1_stream parser, uint8_t *out,
                                     size_t cap, size_t *out_len);
 int64_t anhttp1_stream_errno_name(int64_t errno_code, uint8_t *out,
