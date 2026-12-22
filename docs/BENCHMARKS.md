@@ -628,6 +628,133 @@ environment; the batch borrowed `event_buffer` view is the zero-copy/direct
 event path. The legacy head-only five-column and C ABI microbenchmarks are
 separate workloads and were not changed.
 
+## Direct / borrowed streaming round (full-message C ABI, 3 x 15 alternating rounds)
+
+This round measures the direct/borrowed streaming entry points added to the
+C ABI (`anhttp1_stream_new_direct` / `_feed_direct` / `_finish_direct`),
+which return the call's llhttp-parity event stream directly instead of
+polling `anhttp1_stream_event_buffer`. The message bundle, twelve workloads,
+iteration counts, feed slicing, event/checksum mix and alternating driver
+protocol are unchanged; raw results are saved in
+`results/stream_direct_3x15.{txt,json,csv}` and
+`results/stream_direct_ir.{txt,json,csv}`.
+
+Changes measured in this round (`src/http1.anl`, plus a one-line IR-tool fix
+in `tests/bench/bench_stream.py` so `IR=1` profiles the selected `AN_TOOL`):
+
+1. The direct header loop reuses the shared strict `fh_line` scanner instead
+   of duplicating line parsing, with `fd_scan_hdr` and the hot direct helpers
+   (`fd_special`, `f_method_scan`, `fd_lenient_zero`, `fd_commit_chunked`,
+   `fd_lenient_chunked`) forced inline.
+2. Short (up to 8 hex digit) chunk sizes are parsed from one 64-bit load with
+   a 256-byte hex table before the overflow-checked scalar fallback; chunk
+   CRLF checks use one 16-bit raw load.
+3. `Content-Length` values use `str.count_digits8_unchecked` /
+   `str.parse_digits8_unchecked`; lenient special-header lengths use the same
+   bit test as the strict path.
+4. The `phase_body_cl` continuation fast path is checked before event
+   bookkeeping in `http1_feed_direct`, and the unreachable `direct == 3`
+   branch left in the previous commit was removed.
+
+### Final direct 3 x 15 run
+
+`AN_TOOL=anhttp1_stream_direct REPEATS=3 ROUNDS=15 python3
+tests/bench/bench_stream.py`, `taskset -c 0`, 45 samples per tool/message,
+shared-host load average **6.59 / 6.58 / 6.80**. The host remained noisy in
+places (median/min spreads vary); medians and minima are both reported and Ir
+is the deterministic comparison basis.
+
+| Message | Bytes | anhttp1 direct ns (median / min) | llhttp stream ns (median / min) | Speedup median (min) | Target >=2x |
+| --- | ---: | ---: | ---: | ---: | --- |
+| minimal_get | 37 | 111.1 / 87.9 | 126.4 / 87.6 | 1.14x (1.00x) | FAIL |
+| browser_req | 1245 | 401.3 / 305.0 | 1175.2 / 899.0 | **2.93x** (2.95x) | **pass** |
+| big_100_headers | 7572 | 1893.5 / 1506.1 | 7664.0 / 6177.4 | **4.05x** (4.10x) | **pass** |
+| post_cl | 1205 | 214.0 / 162.5 | 355.4 / 286.7 | 1.66x (1.76x) | FAIL |
+| post_chunked | 4404 | 465.8 / 367.7 | 722.6 / 545.0 | 1.55x (1.48x) | FAIL |
+| chunked_decode_4k | 4302 | 385.7 / 271.7 | 538.9 / 391.2 | 1.40x (1.44x) | FAIL |
+| response_reason | 35007 | 306.0 / 225.1 | 672.7 / 463.4 | **2.20x** (2.06x) | **pass** |
+| pipelined_10 | 600 | 885.8 / 658.4 | 1436.3 / 1003.8 | 1.62x (1.52x) | FAIL |
+| upgrade_ws | 162 | 185.2 / 137.8 | 293.1 / 214.8 | 1.58x (1.56x) | FAIL |
+| body_1m_stream | 1048691 | 3724.0 / 2647.5 | 2384.2 / 1826.6 | 0.64x (0.69x) | FAIL |
+| lenient_flags | 96 | 218.2 / 166.1 | 262.6 / 197.3 | 1.20x (1.19x) | FAIL |
+| error_early | 33 | 86.9 / 68.1 | 74.4 / 52.4 | 0.86x (0.77x) | FAIL |
+
+**Result: 3/12 workloads met the >=2x target on median** (`browser_req`
+2.93x, `big_100_headers` 4.05x, `response_reason` 2.20x); the remaining nine
+were 0.64x–1.66x. The previous batch event-buffer 3x15 run was 2/12
+(`big_100_headers` 2.99x, `browser_req` 2.01x; remaining ten 0.16x–1.35x).
+
+### Callgrind Ir (1 message per measured run, same methodology)
+
+`AN_TOOL=anhttp1_stream_direct IR=1 REPEATS=1 ROUNDS=1 python3
+tests/bench/bench_stream.py`, direct mode:
+
+| Message | anhttp1 direct Ir | llhttp Ir | Ir ratio |
+| --- | ---: | ---: | ---: |
+| minimal_get | 1,305 | 1,184 | 0.91x |
+| browser_req | 4,787 | 12,238 | 2.56x |
+| big_100_headers | 23,593 | 67,213 | 2.85x |
+| post_cl | 2,507 | 3,639 | 1.45x |
+| post_chunked | 5,137 | 7,203 | 1.40x |
+| chunked_decode_4k | 4,205 | 5,486 | 1.30x |
+| response_reason | 3,713 | 6,418 | 1.73x |
+| pipelined_10 | 11,185 | 13,961 | 1.25x |
+| upgrade_ws | 2,182 | 2,909 | 1.33x |
+| body_1m_stream | 43,819 | 31,425 | 0.72x |
+| lenient_flags | 2,567 | 2,530 | 0.99x |
+| error_early | 1,031 | 748 | 0.73x |
+
+Relative to the direct mode measured on the pre-round library (same
+`bench_stream.py` with the IR-tool fix; `minimal_get` 1,400, `browser_req`
+5,348, `big_100_headers` 24,314, `post_cl` 2,809, `post_chunked` 6,088,
+`chunked_decode_4k` 4,992, `response_reason` 4,101, `pipelined_10` 12,784,
+`upgrade_ws` 2,441, `body_1m_stream` 48,914, `lenient_flags` 2,713,
+`error_early` 1,090) all twelve Ir counts improved (-3% to -16%).
+
+### Hard floors and remaining gaps (measured, not adjusted away)
+
+Callgrind per-function split on the direct tool (`LD_BIND_NOW=1`,
+`--toggle-collect=run_anhttp1_stream*`, one message per run) separates the
+fixed benchmark/ABI work from the parser:
+
+- `minimal_get`: `run_anhttp1_stream_direct` 478 Ir (15 `mix_event` calls +
+  loop) + `_reset` 45 + `_finish_direct` 37 + `_feed_direct` wrapper 15 +
+  `_set_lenient_mask` 6 + four accessors 20 = **601 Ir fixed**, already above
+  the `llhttp/2` budget of 592 Ir before the 688 Ir parser/start/header/body
+  work. 2x Ir is unreachable on this harness; time ratio was 1.14x.
+- `error_early`: 334 Ir harness mix + 45 + 35 + 15 + 6 + 20 = **455 Ir fixed**
+  > `llhttp/2` budget 374 Ir; 2x Ir is unreachable (the 546 Ir parser/emit
+  path covers 9 events and the rejected header; time ratio was 0.86x).
+- `body_1m_stream` (257 feeds): harness 16,317 Ir + feed wrapper 3,855 Ir =
+  **20,172 Ir** before the 23,011 Ir parser body feeds (and reset/finish/
+  accessors), above llhttp's entire **15,712 Ir** half-budget. The 256
+  4 KiB-body continuation calls execute ~90 Ir each (state checks, body
+  event store and state writes); two-thirds of this workload is fixed
+  harness/ABI cost, so 2x is unreachable on the fixed event-mix protocol.
+- `lenient_flags`: 870 Ir harness mix + 47 finish_direct + 45 reset +
+  33 `http1_finish` + 15 wrapper + 6 set-mask + 20 accessors = **1,036 Ir
+  fixed** against a 1,265 Ir half-budget, leaving only ~229 Ir for 31 events
+  and the lenient header/chunk parser (measured feed 1,515 Ir).
+- Remaining workloads still have substantial parser/event costs: e.g.
+  `post_cl` 1,373 Ir feed + 995 Ir harness (1.45x Ir / 1.66x time),
+  `post_chunked` 2,752 + 2,246 (1.40x / 1.55x), `chunked_decode_4k`
+  2,261 + 1,805 (1.30x / 1.40x), `pipelined_10` 6,348 + 4,698 (1.25x / 1.62x),
+  `response_reason` 2,040 + 1,534 (1.73x / 2.20x), `upgrade_ws`
+  1,177 + 868 (1.33x / 1.58x). Per-header strict scan (about
+  80 Ir/header including four event stores and three SIMD masks) and the
+  required llhttp-parity event stream (4 events per header, 3 per chunk)
+  dominate these; no further structural shortcut is available without
+  changing the protocol or dropping parity events.
+
+The pinned toolchain still cannot provide a callback-registration C ABI:
+function values (`fnref` / `call.indirect`) are not implemented (check
+reports `unknown expression form`), and `call.extern` / `call.fnptr` require
+an FFI environment that `anlangc build` does not create (only
+`ffi-check/run/emit-llvm` accept bindings; `build` fails with
+`call.extern requires an FFI environment`). The direct borrowed event array
+is therefore the lowest-materialization path available without changing the
+compiler.
+
 ## Missing / useful compiler primitives (not modified here)
 
 1. **Raw feed-buffer view or memcpy bridge**: the toolchain has no raw-string
@@ -666,6 +793,8 @@ make stream-oracle stream-test
 REPEATS=3 ROUNDS=15 python3 tests/bench/bench_stream.py
 REPEATS=3 ROUNDS=15 NEXT=1 python3 tests/bench/bench_stream.py
 IR=1 REPEATS=1 ROUNDS=1 python3 tests/bench/bench_stream.py
+AN_TOOL=anhttp1_stream_direct REPEATS=3 ROUNDS=15 python3 tests/bench/bench_stream.py
+AN_TOOL=anhttp1_stream_direct IR=1 REPEATS=1 ROUNDS=1 python3 tests/bench/bench_stream.py
 ```
 
 The benchmark driver prints JSON (median/min/max/samples per tool and message)

@@ -18,7 +18,10 @@ Entries are generated from conventional commit subjects.
   are borrowed from parser storage and body/upgrade spans borrow the feed
   buffer. The strict path reuses the SIMD head parser and emits direct event
   spans; the scalar llhttp-compatible path handles lenient flags, limits and
-  llhttp corner cases. The C ABI now exports 105 `anhttp1_` symbols.
+  llhttp corner cases. The C ABI now exports 108 `anhttp1_` symbols,
+  including the direct/borrowed entries `anhttp1_stream_new_direct`,
+  `_feed_direct` and `_finish_direct` (llhttp-parity event stream returned in
+  one call; start-line/header/trailer spans may borrow the feed input).
 - Streaming differential and API tests: `make stream-oracle` builds
   `build/llhttp_stream_oracle` and `build/stream_trace`; `tests/stream_diff.py`
   compares event traces against llhttp 9.5.0 (7105 whole-feed exact, 39 flag
@@ -27,7 +30,10 @@ Entries are generated from conventional commit subjects.
   180 C ABI checks (batch `event_buffer` vs per-event poll equivalence across
   strict/lenient/chunked/upgrade/pipelined/error and 4 KiB body slices, plus
   mixed-case Host, a 300-byte header head and a 140-header event-buffer growth
-  case) and
+  case); `tests/direct_diff.py` repeats the 7105/39/700/528 differential
+  corpora on the direct ABI (0 unexpected); `tests/direct_api.py` has 725
+  direct-vs-legacy parity and lifetime checks (including long zero-padded and
+  overflowing chunk sizes, tail chunk lines and Content-Length edge cases) and
   `tests/capi_c_smoke.c` 89 checks; `tests/logic_test.anl` adds direct AnLang
   streaming module feed/event assertions. Added `make bench-stream`
   / `tests/bench/bench_stream.c` + `bench_stream.py` over twelve full-message
@@ -72,6 +78,22 @@ Entries are generated from conventional commit subjects.
 
 ### Changed
 
+- Direct streaming optimization round: the direct header loop reuses the
+  shared `fh_line` strict line scanner, hot direct helpers are forced inline,
+  Content-Length values use the unchecked digit primitives, lenient special
+  header lengths use a bit test, short hex chunk sizes are parsed from one
+  64-bit load with a hex table before the overflow-checked scalar fallback,
+  the body_cl continuation fast path is checked before event bookkeeping, and
+  plain non-chunked/non-TE/non-upgrade body flags skip the chunked/TE checks
+  (unreachable `direct == 3` code removed). `tests/bench/bench_stream.py`
+  now reports Callgrind Ir for the selected `AN_TOOL`. Final direct 3x15 run
+  (`results/stream_direct_*`, shared-host load ~6.6/6.6/6.8): **3/12**
+  workloads ≥2x (`browser_req` 2.93x, `big_100_headers` 4.05x,
+  `response_reason` 2.20x; remaining nine 0.64x–1.66x); Callgrind Ir ratios
+  0.72x–2.85x (browser 2.56x, big_100 2.85x, response 1.73x). Direct Ir
+  improved over the pre-round direct baseline on all twelve workloads;
+  fixed harness/event-mix floors and remaining gaps are documented in
+  `docs/BENCHMARKS.md`.
 - Full streaming optimization round: added a fused single-feed strict
   scan/event-emission path, inlined line/head helpers, a 512-event default
   event buffer, one-copy head growth up to 8 KiB, first-byte special-header

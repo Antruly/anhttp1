@@ -204,12 +204,13 @@ SIMD 掩码）、`parse.anl`、`api.anl`、`chunked.anl`、`stream.anl`、
 
 `make lib` 使用 `anlangc build --cpu $(CPU) --shared` 构建
 `build/libanhttp1.so`（`CPU ?= native`；可传 `CPU=baseline` 构建可移植版本）。
-`src/capi.anl`（`(module anhttp1.capi)`）导出 105 个 `anhttp1_` 符号。完整流式
+`src/capi.anl`（`(module anhttp1.capi)`）导出 108 个 `anhttp1_` 符号。完整流式
 解析器（`anhttp1_stream_new`/`_free`/`_reset`、`_set_lenient_mask` 及全部 11 个
 llhttp 9.5.0 `LENIENT_*` 标志设置器、`_set_limits`、`_set_skip_body`、
 `_set_connect_request`、`_set_allow_extension_methods`、`_set_method`、`_feed`、
 `_finish`、`_pause`、`_resume`、`_resume_after_upgrade`、标量/错误/名称访问器及
-`anhttp1_stream_event_next` 或零拷贝批量 `anhttp1_stream_event_buffer` 事件）
+`anhttp1_stream_event_next` 或零拷贝批量 `anhttp1_stream_event_buffer` 事件，
+以及直通借用的 `anhttp1_stream_new_direct`/`_feed_direct`/`_finish_direct` 入口）
 支持完整请求/响应消息、body、chunked 数据/扩展/trailer、pipelining、EOF body、
 Upgrade/CONNECT/WebSocket 与限制。旧版仅头部接口保留兼容：一次性
 `anhttp1_parse_request` / `anhttp1_parse_response` result 句柄、可复用
@@ -234,7 +235,9 @@ Upgrade/CONNECT/WebSocket 与限制。旧版仅头部接口保留兼容：一次
   矩阵一致**、**700 条随机 mask 样本一致**、**528 条切分归一化一致** + 13 条
   `split_error_span` 白名单，**0 条意外差异**。`tests/stream_api.py`：180 条 C
   ABI 检查 PASS（新增批量 `event_buffer` 与逐事件 `event_next` 在严格/lenient/
-  chunked/upgrade/pipelined/error 及 4 KiB body 分片下的事件流一致性）；`tests/capi_c_smoke.c`：89 条检查 PASS。
+  chunked/upgrade/pipelined/error 及 4 KiB body 分片下的事件流一致性）；
+  `tests/direct_diff.py`：同一批语料经直通/借用 ABI 对拍（7105/39/700/528，
+  **0 条意外差异**）；`tests/direct_api.py`：725 条检查 PASS；`tests/capi_c_smoke.c`：89 条检查 PASS。
 
 11 类已文档化的 llhttp-vs-RFC 白名单（计数与 RFC 条款详见
 [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md)）：
@@ -280,18 +283,19 @@ Upgrade/CONNECT/WebSocket 与限制。旧版仅头部接口保留兼容：一次
 （`minimal_get`、`browser_req`、`big_100_headers`、`post_cl`、`post_chunked`、
 `chunked_decode_4k`、`response_reason`、`pipelined_10`、`upgrade_ws`、
 `body_1m_stream`、`lenient_flags`、`error_early`）与 llhttp 9.5.0 做 3 遍 ×
-15 轮交替测量（每个工具/消息 45 个样本，`taskset -c 0`）。本次记录的运行
-（共享主机 load 约 5.5/5.4/5.5）中 **2/12 个负载达到 ≥2× 目标**：
-`big_100_headers` 2.99x 与 `browser_req` 2.01x（最小值比 1.98x）；其余 10 项
-为 0.16x–1.35x（`response_reason` 1.35x、`post_cl` 1.19x、`post_chunked`
-1.09x、`upgrade_ws` 1.06x、`pipelined_10` 1.04x、`chunked_decode_4k` 1.03x、
-`minimal_get` 0.77x、`lenient_flags` 0.71x、`body_1m_stream` 0.58x、
-`error_early` 0.16x），Callgrind Ir 比值为 0.16x–2.52x。本轮增加单次 feed
-严格消息融合扫描/事件直写、头/行扫描 helper 内联、512 事件预分配缓冲与
-8 KiB 以内头部一次复制；与上一次记录的 3×15 运行相比 12 项耗时全部下降，
-但其余 10 项仍未达到 ≥2× 目标，受限于 harness 事件队列 drain 的固定开销。完整表格、Ir 表、
-`results/` 原始 JSON/CSV 与根因见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)；
-上方旧版仅头部基准表保持不变。
+15 轮交替测量（每个工具/消息 45 个样本，`taskset -c 0`）。本次记录的直通/
+借用 ABI 运行（`AN_TOOL=anhttp1_stream_direct`，共享主机 load 约
+6.6/6.6/6.8）中 **3/12 个负载达到 ≥2× 目标**：`browser_req` 2.93x、
+`big_100_headers` 4.05x、`response_reason` 2.20x；其余 9 项为
+0.64x–1.66x（`post_cl` 1.66x、`pipelined_10` 1.62x、`upgrade_ws` 1.58x、
+`post_chunked` 1.55x、`chunked_decode_4k` 1.40x、`lenient_flags` 1.20x、
+`minimal_get` 1.14x、`error_early` 0.86x、`body_1m_stream` 0.64x），
+Callgrind Ir 比值为 0.72x–2.85x。此前批量事件缓冲 3×15 运行为 2/12。本轮
+复用严格头行扫描器、内联直通热 helper、加入 64 位十六进制表短 chunk 尺寸解析、
+`Content-Length` 数字原语与 `body_cl` 提前续传快路径；固定 harness/事件混合
+开销使 `minimal_get`、`error_early`、`body_1m_stream` 的 Ir 已超过
+llhttp/2 预算，详见 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)。完整表格、
+Ir 表、`results/` 原始 JSON/CSV 与根因见该文档；上方旧版仅头部基准表保持不变。
 
 
 ## 文档

@@ -1,0 +1,33 @@
+Runs: 1 x 1 alternating rounds = 1 samples per tool/message (ns/op median / min)
+| message | bytes | anhttp1_stream_direct ns | llhttp stream ns | speedup (llhttp/anhttp1) | pass >=2x |
+| --- | ---: | ---: | ---: | ---: | --- |
+| minimal_get | 37 | 93.6 / 93.6 | 104.1 / 104.1 | 1.11x (min 1.11x) | FAIL |
+| browser_req | 1245 | 344.1 / 344.1 | 973.7 / 973.7 | 2.83x (min 2.83x) | pass |
+| big_100_headers | 7572 | 1677.0 / 1677.0 | 6377.3 / 6377.3 | 3.80x (min 3.80x) | pass |
+| post_cl | 1205 | 172.2 / 172.2 | 309.3 / 309.3 | 1.80x (min 1.80x) | FAIL |
+| post_chunked | 4404 | 383.9 / 383.9 | 600.3 / 600.3 | 1.56x (min 1.56x) | FAIL |
+| chunked_decode_4k | 4302 | 311.4 / 311.4 | 431.5 / 431.5 | 1.39x (min 1.39x) | FAIL |
+| response_reason | 35007 | 246.8 / 246.8 | 537.9 / 537.9 | 2.18x (min 2.18x) | pass |
+| pipelined_10 | 600 | 745.7 / 745.7 | 1161.9 / 1161.9 | 1.56x (min 1.56x) | FAIL |
+| upgrade_ws | 162 | 158.4 / 158.4 | 237.6 / 237.6 | 1.50x (min 1.50x) | FAIL |
+| body_1m_stream | 1048691 | 2891.9 / 2891.9 | 2312.0 / 2312.0 | 0.80x (min 0.80x) | FAIL |
+| lenient_flags | 96 | 185.7 / 185.7 | 211.2 / 211.2 | 1.14x (min 1.14x) | FAIL |
+| error_early | 33 | 70.0 / 70.0 | 61.1 / 61.1 | 0.87x (min 0.87x) | FAIL |
+
+Summary: 3/12 entries >= 2x on median (target: all entries).
+
+Callgrind Ir per message (one measured message per run):
+| message | anhttp1 Ir | llhttp Ir | Ir ratio |
+| --- | ---: | ---: | ---: |
+| minimal_get | 1305 | 1184 | 0.91x |
+| browser_req | 4787 | 12238 | 2.56x |
+| big_100_headers | 23593 | 67213 | 2.85x |
+| post_cl | 2507 | 3639 | 1.45x |
+| post_chunked | 5137 | 7203 | 1.40x |
+| chunked_decode_4k | 4205 | 5486 | 1.30x |
+| response_reason | 3713 | 6418 | 1.73x |
+| pipelined_10 | 11185 | 13961 | 1.25x |
+| upgrade_ws | 2182 | 2909 | 1.33x |
+| body_1m_stream | 43819 | 31425 | 0.72x |
+| lenient_flags | 2567 | 2530 | 0.99x |
+| error_early | 1031 | 748 | 0.73x |

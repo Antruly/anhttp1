@@ -222,14 +222,16 @@ Two supported approaches:
 
 `make lib` builds `build/libanhttp1.so` with `anlangc build --cpu $(CPU)
 --shared` (`CPU ?= native`; pass `CPU=baseline` for a portable build). The
-wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 105 `anhttp1_`
+wrapper in `src/capi.anl` (`(module anhttp1.capi)`) exports 108 `anhttp1_`
 symbols. The full streaming parser (`anhttp1_stream_new`/`_free`/`_reset`,
 `_set_lenient_mask` and per-flag setters for all eleven llhttp 9.5.0
 `LENIENT_*` flags, `_set_limits`, `_set_skip_body`, `_set_connect_request`,
 `_set_allow_extension_methods`, `_set_method`, `_feed`, `_finish`, `_pause`,
 `_resume`, `_resume_after_upgrade`, scalar/error/name accessors and poll events
 via `anhttp1_stream_event_next` or the zero-copy batch
-`anhttp1_stream_event_buffer`) handles full request/response messages, bodies,
+`anhttp1_stream_event_buffer`, or the direct/borrowed
+`anhttp1_stream_new_direct`/`_feed_direct`/`_finish_direct` entries) handles
+full request/response messages, bodies,
 chunked data/extensions/trailers, pipelining, EOF bodies, Upgrade/CONNECT/
 WebSocket and limits. The legacy head-only surface is preserved: one-shot
 `anhttp1_parse_request` / `anhttp1_parse_response` result handles, the reusable
@@ -262,7 +264,9 @@ cross-check baseline is **llhttp 9.5.0 strict mode**.
   `split_error_span`, **0 unexpected**. `tests/stream_api.py`: 180 C ABI
   checks PASS (including batch `event_buffer` vs per-event `event_next` event-flow
   equivalence across strict/lenient/chunked/upgrade/pipelined/error and 4 KiB
-  body slices); `tests/capi_c_smoke.c`: 89 checks PASS.
+  body slices); `tests/direct_diff.py`: same corpora on the direct/borrowed
+  ABI (7105/39/700/528, **0 unexpected**); `tests/direct_api.py`: 725 checks
+  PASS; `tests/capi_c_smoke.c`: 89 checks PASS.
 
 The 11 documented llhttp-vs-RFC whitelist categories are explained with counts
 and RFC citations in [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md):
@@ -310,18 +314,19 @@ workloads (`minimal_get`, `browser_req`, `big_100_headers`, `post_cl`,
 `post_chunked`, `chunked_decode_4k`, `response_reason`, `pipelined_10`,
 `upgrade_ws`, `body_1m_stream`, `lenient_flags`, `error_early`) with 3 passes ×
 15 alternating rounds (45 samples per tool/message, `taskset -c 0`) against
-llhttp 9.5.0. In the recorded run (shared-host load ~5.5/5.4/5.5) **2/12
-workloads met the ≥2× target**: `big_100_headers` 2.99x and `browser_req`
-2.01x (min-ratio 1.98x); the other ten ranged 0.16x–1.35x (`response_reason`
-1.35x, `post_cl` 1.19x, `post_chunked` 1.09x, `upgrade_ws` 1.06x,
-`pipelined_10` 1.04x, `chunked_decode_4k` 1.03x, `minimal_get` 0.77x,
-`lenient_flags` 0.71x, `body_1m_stream` 0.58x, `error_early` 0.16x), with
-Callgrind Ir ratios 0.16x–2.52x. This round added a fused single-feed strict
-scan/emit path, inline header/line scan helpers, a preallocated 512-event
-buffer and one-copy head growth up to 8 KiB; compared with the previous
-recorded 3×15 run all twelve workloads improved on wall time, though the other
-ten still fall short of the ≥2× target, bounded by the fixed event-queue drain
-cost measured in the harness.
+llhttp 9.5.0. In the recorded direct/borrowed-ABI run
+(`AN_TOOL=anhttp1_stream_direct`, shared-host load ~6.6/6.6/6.8) **3/12
+workloads met the ≥2× target**: `browser_req` 2.93x, `big_100_headers`
+4.05x, `response_reason` 2.20x; the other nine ranged 0.64x–1.66x (`post_cl`
+1.66x, `pipelined_10` 1.62x, `upgrade_ws` 1.58x, `post_chunked` 1.55x,
+`chunked_decode_4k` 1.40x, `lenient_flags` 1.20x, `minimal_get` 1.14x,
+`error_early` 0.86x, `body_1m_stream` 0.64x), with Callgrind Ir ratios
+0.72x–2.85x. The earlier batch event-buffer 3×15 run was 2/12. This round
+reused the shared strict header scanner, inlined hot direct helpers, added a
+64-bit/hex-table short chunk-size parser, digit-table Content-Length/status
+parsing and an early `body_cl` continuation check; fixed harness/event-mix
+floors exceed llhttp/2 Ir for `minimal_get`, `error_early` and
+`body_1m_stream`, as documented in `docs/BENCHMARKS.md`.
 The full table, Ir table, raw JSON/CSV under `results/` and measured root
 causes are documented in
 [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md); the existing head-only benchmark

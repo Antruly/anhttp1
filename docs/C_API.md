@@ -42,7 +42,7 @@ cc -std=c11 -Iinclude app.c -Lbuild -lanhttp1 -Wl,-rpath,'$ORIGIN' -o app
 ```
 
 From Python use `ctypes.CDLL("build/libanhttp1.so")`; from C++ include
-`anhttp1.h` (it has `extern "C"` guards). All 105 exported symbols have the
+`anhttp1.h` (it has `extern "C"` guards). All 108 exported symbols have the
 `anhttp1_` prefix. The legacy head-only family (56 symbols) is:
 
 ```text
@@ -69,7 +69,7 @@ anhttp1_chunked_decode, anhttp1_chunked_new, anhttp1_chunked_feed
 anhttp1_chunked_free
 ```
 
-The remaining 49 symbols are the streaming `anhttp1_stream_*` family, listed
+The remaining 52 symbols are the streaming `anhttp1_stream_*` family, listed
 with semantics in “Full streaming parser” below.
 
 ## Handles, ownership and lifetimes
@@ -562,6 +562,49 @@ until the next feed/reset/free. `anhttp1_stream_event_count` /
 `_event_cursor` expose queue positions; `reset` clears events and parse state
 while preserving type/configuration/limits/lenient mask.
 
+### Direct / borrowed streaming entry points
+
+For callers that consume the whole event stream immediately after a feed, the
+direct API returns the call's events in one step (no separate
+`event_buffer` poll) and can borrow start-line/header/trailer spans from the
+caller's feed buffer:
+
+```c
+anhttp1_stream anhttp1_stream_new_direct(uint64_t type);
+int64_t anhttp1_stream_feed_direct(anhttp1_stream parser,
+                                   const uint8_t *data, size_t len,
+                                   size_t *consumed,
+                                   const anhttp1_event **out_events,
+                                   size_t *out_count);
+int64_t anhttp1_stream_finish_direct(anhttp1_stream parser,
+                                     const anhttp1_event **out_events,
+                                     size_t *out_count);
+```
+
+The direct parser is created with `_new_direct` and driven with
+`_feed_direct` / `_finish_direct`; parsers from `_new` keep the legacy
+`_feed` / `_finish` and event-polling interface (`_feed_direct` returns `-1`
+for a non-direct parser). `_feed_direct`
+returns the same stream status values (0..4) and `-1` for invalid
+arguments/handles; `*consumed` receives the feed consumption when non-NULL;
+`*out_events`/`*out_count` receive the borrowed event array and count for
+that feed (0 is valid). `_finish_direct` returns the finish status (0 or 14)
+or `-1` and returns any finish events. The event stream is the llhttp 9.5.0
+parity stream with synthetic bookkeeping events omitted (the return value,
+errno and scalar accessors report pause/upgrade/finish/error state), same as
+the documented event semantics above.
+
+Event data pointers for start-line tokens, header fields/values and trailer
+tokens may point into the `data` buffer passed to `_feed_direct` (body and
+chunk spans already do); they remain valid until the next `_feed_direct`,
+`_finish_direct`, `reset` or `free` on the same parser while that input
+buffer is alive and unchanged. Spans split across feeds or produced by the
+general state machine may point into the parser arena with the same lifetime.
+The returned event array is borrowed and remains valid under the same rule.
+Coverage: `tests/direct_diff.py` (the 7105/39/700/528 differential corpora
+against llhttp, 0 unexpected) and `tests/direct_api.py` (725 parity,
+borrowed-span, invalid-argument, reset and event-buffer-growth checks).
+
 Error metadata: `anhttp1_stream_errno` (llhttp-compatible errno 0–38 plus
 limit errno 100–103), `_error_pos` (absolute stream byte offset),
 `_error_pos_feed` (offset within the last feed), `_error_stage` (phase
@@ -798,11 +841,18 @@ SIMD header classifier and are not claimed to meet the ≥2× target.
 - The legacy one-shot API remains allocation-bound for small messages and does
   not meet the ≥2× llhttp target by itself; the reusable parser context is the
   optimized head-only C ABI path. In the full-message streaming benchmark
-  (`docs/BENCHMARKS.md`, raw data in `results/`) **2/12** workloads met the
-  ≥2× target in the recorded 3×15 run (`big_100_headers` 2.99x, `browser_req`
-  2.01x; the remaining ten are 0.16x–1.35x, with structural event-queue drain
-  floors documented there). The portable `CPU=baseline` library build is not
-  covered by the native benchmark numbers.
+  (`docs/BENCHMARKS.md`, raw data in `results/`) the batch event-buffer path
+  recorded **2/12** workloads at ≥2x in the earlier 3×15 run
+  (`big_100_headers` 2.99x, `browser_req` 2.01x); the direct/borrowed path
+  recorded **3/12** in `results/stream_direct_3x15` (`browser_req` 2.93x,
+  `big_100_headers` 4.05x, `response_reason` 2.20x; remaining nine
+  0.64x–1.66x, shared-host load ~6.6/6.6/6.8). Callgrind Ir ratios are
+  0.72x–2.85x. The
+  harness's per-event FNV mix and C ABI call/accessor overhead form measured
+  fixed floors above llhttp/2 for `minimal_get`, `error_early` and
+  `body_1m_stream`; the other gaps are documented there. The portable
+  `CPU=baseline` library build is not covered by the native benchmark
+  numbers.
 - Multi-threaded runtime isolation (`dlmopen`/separate `.so` namespaces) is
   documented but not covered by the test suite. The ctypes and C smoke tests
   run single-threaded.

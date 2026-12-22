@@ -248,8 +248,8 @@ Build and run:
 
 ```sh
 make stream-oracle    # build/llhttp_stream_oracle + build/stream_trace
-make stream-test      # stream_diff.py + stream_api.py
-./tests/run_tests.sh  # also runs stream_diff/stream_api when probes exist
+make stream-test      # stream_diff.py + stream_api.py + direct_diff.py + direct_api.py
+./tests/run_tests.sh  # also runs stream_diff/stream_api/direct_* when probes exist
 ```
 
 Latest local run (deterministic seed `0x7A11` mask sample, seed `0x51F1D`
@@ -272,6 +272,16 @@ split cuts):
   `event_next` event-flow equivalence over strict/lenient/chunked/upgrade/
   pipelined/error/4 KiB body slices); `capi_c_smoke.c`: **89 checks PASS**
   including the C11 streaming/event_buffer smoke.
+- `direct_diff.py`: the same whole-feed/flag-matrix/mask-sample/split-feed
+  corpora driven through `anhttp1_stream_new_direct` / `_feed_direct` /
+  `_finish_direct`: **7105 whole-feed exact, 39 flag matrix exact, 700 mask
+  sample exact, 528 split normalized exact + 13 whitelisted
+  `split_error_span`, 0 unexpected differences**.
+- `direct_api.py`: **725 checks PASS** (direct-vs-legacy event/errno/error_pos/
+  flags/status/method parity across whole-feed and 7-byte split feeds,
+  including long zero-padded and overflowing chunk sizes, tail chunk lines,
+  8-digit and malformed Content-Length; borrowed input span pointers; invalid
+  arguments; reset reuse; and event-array growth past 512 events).
 
 The single streaming whitelist category is `split_error_span`: on a split
 error feed, llhttp flushes an in-progress token callback depending on where
