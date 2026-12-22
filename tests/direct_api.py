@@ -127,6 +127,11 @@ samples = [
     (1, 0, b"GET / HTTP/1.1\r\nBad Header: x\r\n\r\n"),
     (1, 0x341, b"POST /lenient HTTP/1.1\r\nHost: a\r\nTransfer-Encoding : chunked\r\nX-Fold: a\r\n b\r\n\r\n5 ;a=b\nhello\r\n0\n\n"),
     (1, 0, b"GET /missing-host HTTP/1.1\r\n\r\n"),
+    (1, 0, b"POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000005\r\nhello\r\n0\r\n\r\n"),
+    (1, 0, b"POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n"),
+    (1, 0, b"POST /x HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\nhello\r\n0\r\n\r\n"),
+    (1, 0, b"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 12345678\r\n\r\n"),
+    (1, 0, b"POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 12x4\r\n\r\n"),
 ]
 
 for typ, mask, payload in samples:
